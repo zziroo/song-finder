@@ -1,0 +1,11 @@
+# Benzer Şarkı Bulucu: https://tools.ziroo.net/song-finder → konteyner song-finder (127.0.0.1:8092; port yayın sırasında kesinleşir).
+# tools.ziroo.net site bloğuna içe aktarılır (ziroo-edge). Yalnız /song-finder yollarına dokunur.
+# Konteynerde BASE_PATH=/song-finder olmalı (oturum çerezinin Path değeri).
+# Not: {?query} yer tutucusu yeni bir Caddy sürümü ister (hangi sürümden itibaren olduğu doğrulanmadı); eski Caddy'de sorgu dizisiz yazın: redir /song-finder /song-finder/ 308
+redir /song-finder /song-finder/{?query} 308
+handle_path /song-finder/* {
+	reverse_proxy 127.0.0.1:8092 {
+		# SSE ilerleme akışı (api/job/<id>/events) tamponlanmasın
+		flush_interval -1
+	}
+}

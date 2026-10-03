@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Benzer Şarkı Bulucu</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="head-row">
+    <h1>Benzer Şarkı Bulucu</h1>
+    <button id="logoutBtn" type="button" class="ghost small hidden">Çıkış</button>
+  </div>
+  <p class="sub">Bir şarkı ver; aynı sanatçının ya da türün popülerlerini değil, havası, temposu, sazı ve sesi gerçekten benzeyenleri bulsun.</p>
+
+  <form id="loginForm" class="search hidden" autocomplete="off">
+    <input id="pw" name="password" type="password" maxlength="256" placeholder="Parola" autocomplete="current-password" required>
+    <button type="submit" id="loginBtn">Giriş</button>
+  </form>
+
+  <form id="form" class="search hidden" autocomplete="off">
+    <input id="q" name="q" type="text" maxlength="300" placeholder="Spotify / YouTube / Apple Music / Deezer linki ya da Sanatçı - Şarkı" required>
+    <button type="submit" id="goBtn">Benzerlerini bul</button>
+  </form>
+  <p id="error" class="error hidden" role="alert"></p>
+</header>
+
+<section id="progress" class="panel hidden" aria-live="polite">
+  <div class="prog-head"><strong id="progTitle"></strong><span id="progTime" class="muted"></span></div>
+  <div class="prog-bar"><div id="progFill" class="prog-fill"></div></div>
+  <ul id="progSources" class="srclist"></ul>
+  <p id="progActivity" class="muted activity"></p>
+</section>
+
+<main id="result" class="hidden">
+  <section class="seed">
+    <img id="seedCover" class="cover hidden" alt="">
+    <div class="info">
+      <div id="seedName" class="name"></div>
+      <div id="seedArtist"></div>
+      <div id="seedMeta" class="muted"></div>
+      <div id="seedLinks" class="row links"></div>
+    </div>
+    <div class="actions">
+      <button id="seedPlay" type="button" class="ghost small hidden">▶ Dinle</button>
+      <button id="shareBtn" type="button" class="ghost small hidden">Linki kopyala</button>
+      <button id="refreshBtn" type="button" class="ghost small hidden">Yeniden ara</button>
+    </div>
+  </section>
+
+  <section id="profilePanel" class="panel profile hidden">
+    <h2>Şarkının karakteri</h2>
+    <p id="profileSummary"></p>
+    <div id="profileChips" class="chips"></div>
+    <p id="profileDistinct" class="distinct muted"></p>
+  </section>
+
+  <h2 class="section-title">Benzer şarkılar</h2>
+  <section id="cards" class="songs"></section>
+  <p id="stats" class="muted foot"></p>
+</main>
+
+<section id="history" class="panel hidden">
+  <h2>Geçmiş aramalar</h2>
+  <ul id="histList" class="hist"></ul>
+</section>
+</body>
+</html>

@@ -1,0 +1,7 @@
+*
+!server.js
+!lib
+!public
+!scripts
+!package.json
+!package-lock.json

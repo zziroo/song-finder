@@ -1,0 +1,16 @@
+{
+  "name": "song-finder",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Songs that genuinely sound like a given song (measured audio similarity + LLM research).",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "fetch-model": "node scripts/fetch-model.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "4.3.0"
+  }
+}
