@@ -18,15 +18,18 @@ function publicResult(r) {
   const sources = {};
   for (const [k, v] of Object.entries(st.sources || {})) sources[k] = { status: v && v.status };
   return {
-    id: r.id, createdAt: r.createdAt,
+    id: r.id, version: r.version, createdAt: r.createdAt,
     seed: pickKeys(r.seed, ['title', 'artist', 'artists', 'album', 'year', 'bpm', 'duration', 'cover', 'deezerId', 'appleUrl', 'previewUrl']),
     profile: r.profile || null,
     results: (Array.isArray(r.results) ? r.results : []).map((x) => ({
-      ...pickKeys(x, ['rank', 'title', 'artist', 'album', 'cover', 'deezerId', 'appleUrl', 'previewUrl', 'why', 'tags', 'audio']),
+      ...pickKeys(x, ['rank', 'title', 'artist', 'album', 'cover', 'deezerId', 'appleUrl', 'previewUrl', 'why', 'tags', 'audio', 'section', 'tier']),
+      // The popularity slider and the tier tag need the raw signal too (public catalogue numbers). Absent on old results.
+      ...(x.popularity && typeof x.popularity === 'object' ? { popularity: pickKeys(x.popularity, ['rank', 'fans']) } : {}),
       sources: (Array.isArray(x.sources) ? x.sources : []).map((src) => pickKeys(src, ['type', 'name', 'url', 'why', 'evidence'])),
     })),
     stats: {
       elapsedMs: st.elapsedMs, rankFallback: !!st.rankFallback, sources,
+      ...(typeof st.notice === 'string' && st.notice ? { notice: st.notice.slice(0, 300) } : {}),
       candidates: pickKeys(c, ['raw', 'verified', 'pool']),
       audio: pickKeys(au, ['status', 'measured']),
     },
@@ -78,8 +81,10 @@ class Store {
       const full = { id, ...result };
       await this.writeAtomic(this.file(id), JSON.stringify(full));
       this.index.unshift({
-        id, key: result.key, createdAt: result.createdAt, title: result.seed.title, artist: result.seed.artist,
-        cover: result.seed.cover || null, count: result.results.length,
+        // cache: false = a degraded result (lib/popularity.popularityDegraded): listed in the history, never reused for the seed
+        id, key: result.cache === false ? '' : result.key, createdAt: result.createdAt, title: result.seed.title, artist: result.seed.artist,
+        // songs of the default list (v3 results also store the "known" section and reserves for the popularity slider)
+        cover: result.seed.cover || null, count: result.results.filter((x) => !x.section || x.section === 'main').length,
       });
       if (this.index.length > MAX_INDEX) this.index.length = MAX_INDEX;
       await this.writeAtomic(this.indexFile, JSON.stringify(this.index));
@@ -93,7 +98,7 @@ class Store {
     if (!ID_RE.test(id)) return null;
     try { return JSON.parse(await fs.readFile(this.file(id), 'utf8')); } catch { return null; }
   }
-  findByKey(key) { const e = this.index.find((x) => x.key === key); return e ? e.id : null; }
+  findByKey(key) { const e = key ? this.index.find((x) => x.key === key) : null; return e ? e.id : null; }
   history(limit = 100) { return this.index.slice(0, limit).map(({ key, ...rest }) => rest); }
 }
 

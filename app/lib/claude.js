@@ -30,7 +30,8 @@ function childEnv(src = process.env) {
 // every U+0040 becomes the full-width U+FF20.
 const noMentions = (s) => String(s == null ? '' : s).replace(/@/g, '＠');
 
-function buildArgs({ system, tools, schema, model }) {
+const EFFORT_RE = /^(?:low|medium|high|xhigh|max)$/;
+function buildArgs({ system, tools, schema, model, effort }) {
   const list = (tools || []).filter((t) => ALLOWED_TOOLS.has(t));
   const args = [
     '-p', '--restricted', '--strict-mcp-config', '--disable-slash-commands',
@@ -40,6 +41,7 @@ function buildArgs({ system, tools, schema, model }) {
   ];
   if (list.length) args.push('--allowedTools', list.join(','));
   if (schema) args.push('--json-schema', JSON.stringify(schema));
+  if (typeof effort === 'string' && EFFORT_RE.test(effort)) args.push('--effort', effort);
   args.push('--system-prompt', noMentions(system));
   return args;
 }
@@ -83,18 +85,19 @@ function describeEvent(ev) {
  * @param {string[]} [o.tools]  subset of WebSearch / WebFetch; empty = no tools
  * @param {object} [o.schema]   JSON schema for structured output
  * @param {string} o.model
+ * @param {string} [o.effort]   optional --effort level (low, medium, high, xhigh, max)
  * @param {number} o.timeoutMs  hard limit; the child is killed when it elapses
  * @param {(e:{tool:string,text:string})=>void} [o.onEvent]
  * @returns {Promise<{text:string, structured:any, usage:object, costUsd:number, durationMs:number, turns:number, denials:number}>}
  */
-async function runClaude({ system, prompt, tools = [], schema = null, model, timeoutMs, onEvent, bin }) {
+async function runClaude({ system, prompt, tools = [], schema = null, model, effort, timeoutMs, onEvent, bin }) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-claude-'));
   const t0 = Date.now();
   try {
     return await new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawn(bin || process.env.CLAUDE_BIN || 'claude', buildArgs({ system, tools, schema, model }), {
+        child = spawn(bin || process.env.CLAUDE_BIN || 'claude', buildArgs({ system, tools, schema, model, effort }), {
           cwd, env: childEnv(), shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
         });
       } catch (e) { reject(new Error('claude başlatılamadı: ' + e.message)); return; }

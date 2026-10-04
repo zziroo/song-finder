@@ -66,25 +66,8 @@ function safeUrl(v) {
   return u.href.length <= 600 ? u.href : null;
 }
 
-const hostLabel = (url) => new URL(url).hostname.replace(/^www\./, '').slice(0, 40);
-
-const LIMITS = { candidates: 40, characterCandidates: 50, name: 150, why: 400, sourceName: 40, tags: 6, tag: 40, results: 30 };
-
-function validateCommunity(obj) {
-  if (!obj || typeof obj !== 'object' || !Array.isArray(obj.candidates)) return null;
-  const candidates = [];
-  for (const c of obj.candidates.slice(0, LIMITS.candidates * 2)) {
-    if (!c || typeof c !== 'object') continue;
-    const artist = strictStr(c.artist, LIMITS.name), title = strictStr(c.title, LIMITS.name);
-    const url = safeUrl(c.source_url);
-    if (!artist || !title || !url) continue;   // community picks must come with a real source link
-    // The badge label is the page's own host name: a model-supplied name is never shown (an injected page could label
-    // an attacker link "Reddit").
-    candidates.push({ artist, title, sourceName: hostLabel(url), sourceUrl: url, evidence: c.evidence === 'page' ? 'page' : 'snippet', why: prose(c.why, LIMITS.why) });
-    if (candidates.length >= LIMITS.candidates) break;
-  }
-  return { candidates, notes: prose(obj.notes, 300) };
-}
+// results: the ranker returns the main list plus reserves (at most SF_RESULT_COUNT 40 + 8); why: one short sentence.
+const LIMITS = { characterCandidates: 50, name: 150, why: 300, tags: 4, tag: 40, results: 48 };
 
 const PROFILE_TEXT = ['summary', 'energy', 'tempo', 'vocals', 'production', 'era', 'theme', 'distinctive'];
 const PROFILE_LIST = ['mood', 'instrumentation'];
@@ -136,4 +119,4 @@ function modelJson(run) {
   return extractJson(run ? run.text : '');
 }
 
-module.exports = { extractJson, modelJson, safeUrl, strictStr, prose, strList, validateCommunity, validateCharacter, validateProfile, validateRank, LIMITS };
+module.exports = { extractJson, modelJson, safeUrl, strictStr, prose, strList, validateCharacter, validateProfile, validateRank, LIMITS };

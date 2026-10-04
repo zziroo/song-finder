@@ -123,18 +123,17 @@ function createPreviewCache({ fetchPreview, backlogMs, maxBacklogMs = 1500, ttlM
 }
 const deezerPreviewShared = createPreviewCache({ fetchPreview: deezerPreview, backlogMs: deezerBacklogMs });
 
-// Raw candidate pool (no API key): an artist's "radio" (a mix of that artist and neighbouring artists) and related artists.
+// Raw candidate pool (no API key): an artist's "radio" (a mix of that artist and neighbouring artists).
 async function deezerArtistRadio(artistId, limit = 60) {
   if (!/^\d{1,20}$/.test(String(artistId))) throw new Error('geçersiz Deezer sanatçı id');
   const d = await deezer('/artist/' + artistId + '/radio?limit=' + Math.min(100, Math.max(1, limit | 0)));
   return (Array.isArray(d.data) ? d.data : []).map(fromDeezer).filter(Boolean);
 }
-async function deezerRelatedArtists(artistId, limit = 20) {
+// Follower count of an artist: the market-independent half of the popularity signal (lib/popularity.js).
+async function deezerArtistFans(artistId) {
   if (!/^\d{1,20}$/.test(String(artistId))) throw new Error('geçersiz Deezer sanatçı id');
-  const d = await deezer('/artist/' + artistId + '/related?limit=' + Math.min(50, Math.max(1, limit | 0)));
-  return (Array.isArray(d.data) ? d.data : [])
-    .filter((a) => a && Number.isSafeInteger(a.id) && a.id > 0 && typeof a.name === 'string' && squash(a.name))
-    .map((a) => ({ id: a.id, name: squash(a.name).slice(0, 150) }));
+  const d = await deezer('/artist/' + artistId);
+  return Number.isFinite(d && d.nb_fan) ? d.nb_fan : null;
 }
 
 // ---------- iTunes ----------
@@ -248,6 +247,6 @@ async function findByQuery(query) {
 }
 
 module.exports = {
-  deezerSearch, deezerTrack, deezerPreview, deezerPreviewShared, createPreviewCache, deezerBacklogMs, deezerArtistRadio, deezerRelatedArtists, previewAudioUrl, itunesSearch, itunesLookup, spotifyTrack, youtubeOembed,
+  deezerSearch, deezerTrack, deezerPreview, deezerPreviewShared, createPreviewCache, deezerBacklogMs, deezerArtistRadio, deezerArtistFans, previewAudioUrl, itunesSearch, itunesLookup, spotifyTrack, youtubeOembed,
   findTrack, findByQuery, pickBest, parseSpotifyEmbed, fromDeezer, fromItunes, getJson, dzUrl, firstArtist,
 };

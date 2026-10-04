@@ -9,7 +9,7 @@ const MAX_ENTRIES = 500;                 // entries served by read()
 const MAX_READ_BYTES = 4 * 1024 * 1024;  // only the tail of the file is ever read
 const MAX_CALLS = 20;
 const TZ = 'Europe/Istanbul';            // "today" in the totals is the owner's calendar day
-const WORKERS = new Set(['community', 'character', 'rank']);
+const WORKERS = new Set(['character', 'rank', 'community']);   // 'community' only in entries written before that worker was removed
 
 const num = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
 const str = (v, n) => String(v == null ? '' : v).slice(0, n);

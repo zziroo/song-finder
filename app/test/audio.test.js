@@ -78,7 +78,7 @@ test('EmbeddingCache round-trips vectors and rejects odd keys', async () => {
 });
 
 // A stand-in for audio-worker.js: answers every job with a vector derived from the URL.
-function fakeWorker({ ready = true, fail = () => false } = {}) {
+function fakeWorker({ ready = true, fail = () => false, expired = () => false } = {}) {
   const seen = [];
   const spawnWorker = () => {
     const child = new EventEmitter();
@@ -94,7 +94,8 @@ function fakeWorker({ ready = true, fail = () => false } = {}) {
           const job = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
           seen.push(job.url);
           const v = Float32Array.from({ length: DIM }, (_, k) => (k === job.url.length % DIM ? 1 : 0));
-          const res = fail(job.url) ? { t: 'res', id: job.id, ok: false, error: 'HTTP 500' }
+          const res = expired(job.url) ? { t: 'res', id: job.id, ok: false, expired: true }
+            : fail(job.url) ? { t: 'res', id: job.id, ok: false, error: 'HTTP 500' }
             : { t: 'res', id: job.id, ok: true, vec: Buffer.from(v.buffer).toString('base64') };
           setImmediate(() => child.stdout.write('some library noise on stdout\n' + JSON.stringify(res) + '\n'));
         }
@@ -235,6 +236,26 @@ test('AudioSession budget: raw-pool jobs obey poolLimit, source-backed ones keep
     assert.ok(await s2.embed({ key: 'dz' + n, preview: url(n) }, 2));
     assert.equal(s2.started, 0);
     s2.close();
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('AudioSession budget: an expired-preview retry is the same track and does not take a second slot', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-audio-'));
+  try {
+    const w = fakeWorker({ expired: (u) => u === url(1) });
+    const asked = [];
+    const fetchPreview = async (id) => { asked.push(id); return url(40); };
+    const s = new AudioSession(cfgFor(dir, { AUDIO_MAX_TRACKS: 2 }), { spawnWorker: w.spawnWorker, available: true, fetchPreview });
+    const [a, b] = await Promise.all([s.embed({ key: 'dz1', preview: url(1), deezerId: 1 }), s.embed({ key: 'dz2', preview: url(2), deezerId: 2 })]);
+    assert.ok(a instanceof Float32Array, 'retried track measured');
+    assert.ok(b instanceof Float32Array);
+    assert.deepEqual(asked, [1]);
+    assert.deepEqual(w.seen.slice().sort(), [url(1), url(2), url(40)].sort());
+    assert.equal(s.started, 2);
+    // the cap on distinct tracks still holds
+    assert.equal(await s.embed({ key: 'dz3', preview: url(3), deezerId: 3 }), null);
+    assert.equal(s.summary().embedded, 2); assert.equal(s.summary().skipped, 1);
+    s.close();
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 

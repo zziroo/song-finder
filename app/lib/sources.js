@@ -11,7 +11,9 @@ const name = (v) => (typeof v === 'string' && squash(v) && squash(v).length <= 1
 
 // ---------- Last.fm ----------
 const lastfmUrl = (key, params) => 'https://ws.audioscrobbler.com/2.0/?' + new URLSearchParams({ ...params, api_key: key, format: 'json', autocorrect: '1' });
-async function lastfmSimilar(key, seed, limit = 40) {
+// limit: the list is ordered by match. Positions ~40-100 are where the lesser-known neighbours are and they still measure
+// close to the seed; beyond ~100 the match score drops to ~0.01 and the tracks no longer sound alike (measured).
+async function lastfmSimilar(key, seed, limit = 100) {
   const d = await getJson(lastfmUrl(key, { method: 'track.getsimilar', artist: seed.artist, track: seed.title, limit: String(limit) }));
   if (d && d.error) throw new Error('Last.fm hata ' + Number(d.error));
   const list = d && d.similartracks && Array.isArray(d.similartracks.track) ? d.similartracks.track : [];
@@ -115,7 +117,7 @@ async function listenbrainzRun(seed, limit, dl, get) {
   return { candidates: [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit), note: '' };
 }
 // Optional source: it must never hold a search up. After `deadlineMs` (retries included) it is skipped with a note.
-async function listenbrainzSimilar(seed, limit = 40, { deadlineMs = LB_DEADLINE_MS, getJson: get = getJson } = {}) {
+async function listenbrainzSimilar(seed, limit = 60, { deadlineMs = LB_DEADLINE_MS, getJson: get = getJson } = {}) {
   const dl = new Deadline(deadlineMs);
   const skipped = { candidates: [], skipped: true, note: 'ListenBrainz ' + Math.round(deadlineMs / 1000) + ' sn içinde yanıt vermedi, atlandı' };
   let timer;

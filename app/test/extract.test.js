@@ -32,28 +32,6 @@ test('safeUrl accepts only http(s) without credentials', () => {
   assert.equal(x.safeUrl(42), null);
 });
 
-test('validateCommunity: strict items, source URL required, sizes capped', () => {
-  const good = { artist: 'a-ha', title: 'Take On Me', source_name: 'Reddit r/ifyoulikeblank', source_url: 'https://reddit.com/r/x', why: 'same vibe' };
-  const out = x.validateCommunity({ candidates: [
-    good,
-    { ...good, source_url: 'javascript:alert(1)' },
-    { ...good, artist: 42 },
-    { ...good, title: 'x'.repeat(151) },
-    { ...good, title: '' },
-    'string item', null,
-    { ...good, title: 'Other', source_name: 7, why: 'y'.repeat(900) },
-  ], notes: 5 });
-  assert.equal(out.candidates.length, 2);
-  assert.equal(out.candidates[0].sourceUrl, 'https://reddit.com/r/x');
-  assert.equal(out.candidates[1].sourceName, 'reddit.com');
-  assert.ok(out.candidates[1].why.length <= 400);
-  assert.equal(out.notes, '');
-  assert.equal(x.validateCommunity({ candidates: 'nope' }), null);
-  assert.equal(x.validateCommunity(null), null);
-  const many = x.validateCommunity({ candidates: Array.from({ length: 200 }, (_, i) => ({ ...good, title: 'T' + i })) });
-  assert.equal(many.candidates.length, x.LIMITS.candidates);
-});
-
 test('validateCharacter: profile + candidates', () => {
   const profile = { summary: 'Neşeli synth-pop', mood: ['neşeli', 'neşeli', 3, 'x'.repeat(100)], energy: 'yüksek', tempo: '113 BPM', instrumentation: ['synth bas'], vocals: 'bariton', production: 'parlak', era: '80\'ler', theme: 'bağlılık', distinctive: 'd' };
   const out = x.validateCharacter({ profile, familiarity: 'weird', candidates: [{ artist: 'Wham!', title: 'Freedom', traits: ['neşeli', {}, 'x'], why: 'w' }, { artist: 'A' }] });
@@ -114,13 +92,4 @@ test('extractJson: a huge unterminated fence of whitespace returns quickly (no q
   assert.ok(Date.now() - t0 < 1000, 'took ' + (Date.now() - t0) + ' ms');
   assert.deepEqual(x.extractJson('x\n```json\n{"a":1}\n```'), { a: 1 });
   assert.deepEqual(x.extractJson('```{"a":2}```'), { a: 2 });
-});
-
-test('validateCommunity: the badge label is the URL host, never the model-supplied name', () => {
-  const out = x.validateCommunity({ candidates: [
-    { artist: 'a', title: 'b', source_name: 'Reddit', source_url: 'https://www.evil.example.com/p', evidence: 'page', why: 'w' },
-    { artist: 'c', title: 'd', source_name: 'Reddit r/ifyoulikeblank', source_url: 'https://www.reddit.com/r/x', evidence: 'page', why: 'w' },
-  ], notes: '' });
-  assert.equal(out.candidates[0].sourceName, 'evil.example.com');
-  assert.equal(out.candidates[1].sourceName, 'reddit.com');
 });

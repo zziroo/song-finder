@@ -2,7 +2,9 @@
 // Pure candidate bookkeeping: merge sources, drop the seed / its versions / its artist, dedupe, final rules.
 const { songKey, normTitle, normArtist, involvesArtist, sameArtist } = require('./text');
 
-const SOURCE_TYPES = ['lastfm', 'listenbrainz', 'community', 'character'];
+const { tierLevel, isLesser } = require('./popularity');
+
+const SOURCE_TYPES = ['lastfm', 'listenbrainz', 'character'];
 
 // Why a candidate must be dropped relative to the seed (null = keep).
 //  'seed'   same title + same artist            'artist' any song by the seed's artist
@@ -87,7 +89,7 @@ function enforceRank(picks, candidates, n, perArtist = 2) {
 
 // ---------- measured audio similarity ----------
 // Thresholds for the CLAP model in lib/audio.js (see README "Ses benzerliği" for the measurements behind them).
-const AUDIO = { poolMin: 0.75, expandMin: 0.72, low: 0.62 };
+const AUDIO = { poolMin: 0.75, low: 0.62 };
 const isPoolOnly = (c) => !c.sources.length;
 const hasAudio = (c) => typeof c.audio === 'number';
 
@@ -99,13 +101,46 @@ function addPool(verified, poolTracks, seed) {
     const known = map.get(key);
     if (known) { known.pool = known.pool || p.via; continue; }
     if (dropReason(seed, p.canon.artist, p.canon.title)) continue;
-    map.set(key, { key, canon: p.canon, sources: [], sameTitle: sameTitleFlag(seed, p.canon.title), pool: p.via || 'pool', audio: typeof p.audio === 'number' ? p.audio : null });
+    map.set(key, {
+      key, canon: p.canon, sources: [], sameTitle: sameTitleFlag(seed, p.canon.title), pool: p.via || 'pool', audio: typeof p.audio === 'number' ? p.audio : null,
+      ...(p.tier ? { tier: p.tier, popularity: p.popularity } : {}),
+    });
   }
   return [...map.values()];
 }
 
-// What the ranker gets to see: every source-backed candidate (the weakest by audio are cut when there are too many)
-// plus the pool-only tracks whose measured similarity is high. Without a measurement a pool track is never shown.
+// ---------- popularity pre-filter (before any embedding is computed) ----------
+// Which candidates of one batch get measured. `budget` = embeddings this batch may COMPUTE; candidates whose embedding is
+// already there (c.cached) are free and always measured. Well-known songs cannot enter the main list, so they get only
+// the few slots the "known" section can use: `knownMax` known-tier songs and `megaMax` mega-hits (those only when two
+// independent sources named them). The rest of the budget goes to lesser-known candidates: named by several sources
+// first, then the character worker's, then source order. At most `perArtist` computed tracks per artist, counted across
+// batches through the shared `artists` list.
+function selectForMeasure(cands, { budget = 0, knownMax = 0, megaMax = 0, perArtist = 2, artists = [] } = {}) {
+  const pref = (c) => (typeCount(c) > 1 ? 2 : 0) + (c.sources.some((s) => s.type === 'character') ? 1 : 0);
+  const order = cands.map((c, i) => ({ c, i })).sort((a, b) => pref(b.c) - pref(a.c) || a.i - b.i).map((x) => x.c);
+  const out = order.filter((c) => c.cached);
+  let left = Math.max(0, budget);
+  const take = (c) => {
+    if (left <= 0 || artists.filter((a) => sameArtist(a, c.canon.artist)).length >= perArtist) return false;
+    artists.push(c.canon.artist); out.push(c); left--;
+    return true;
+  };
+  let known = knownMax, mega = megaMax;
+  for (const c of order) {
+    if (c.cached) continue;
+    const level = tierLevel(c.tier);
+    if (level === 3 && mega > 0 && typeCount(c) > 1 && take(c)) mega--;
+    else if (level === 2 && known > 0 && take(c)) known--;
+  }
+  // Within the same preference the least known come first ("discovery" before "lesser").
+  const lesser = order.filter((c) => !c.cached && isLesser(c));
+  for (const c of lesser.slice().sort((a, b) => pref(b) - pref(a) || tierLevel(a.tier) - tierLevel(b.tier))) take(c);
+  return out;
+}
+
+// What the ranker gets to see: the lesser-known source-backed candidates (the weakest by audio are cut when there are too
+// many) plus the pool-only tracks whose measured similarity is high. Without a measurement a pool track is never shown.
 // Thresholds for one search. The fixed ones fit a typical modern recording; an unusual or old recording measures low
 // against everything, so the floor follows the run: at least ~20 measured candidates stay above it.
 function audioScale(all) {
@@ -117,8 +152,11 @@ function audioScale(all) {
   return { floor: Math.round(floor * 100) / 100, poolMin: Math.round(poolMin * 100) / 100 };
 }
 
-function selectForRank(all, { maxBacked = 100, maxPool = 30, poolMin = AUDIO.poolMin, perArtist = 2 } = {}) {
-  let backed = all.filter((c) => !isPoolOnly(c));
+// Only the two lower tiers reach the ranker (the main list is for lesser-known songs). Backed candidates that measured
+// clearly below the run's floor are left out: the ranker would drop them anyway and they only cost input tokens.
+function selectForRank(all, { maxBacked = 50, maxPool = 20, poolMin = AUDIO.poolMin, floor = AUDIO.low, perArtist = 2 } = {}) {
+  all = all.filter(isLesser);
+  let backed = all.filter((c) => !isPoolOnly(c) && !(hasAudio(c) && c.audio < floor - 0.05));
   if (backed.length > maxBacked) {
     const order = (c) => (typeCount(c) > 1 ? 1 : 0) + (hasAudio(c) ? c.audio : 0.6);
     const keep = new Set(backed.slice().sort((a, b) => order(b) - order(a)).slice(0, maxBacked));
@@ -133,26 +171,64 @@ function selectForRank(all, { maxBacked = 100, maxPool = 30, poolMin = AUDIO.poo
   return [...backed, ...pool];
 }
 
-// Artists worth a second-hop radio: best-measuring candidates whose artist is outside the already-covered set.
-function expansionArtists(all, coveredArtistIds, { max = 3, min = AUDIO.expandMin } = {}) {
-  const out = [], seen = new Set(coveredArtistIds);
-  for (const c of all.filter((x) => hasAudio(x) && x.audio >= min && x.canon.artistId).sort((a, b) => b.audio - a.audio)) {
-    if (seen.has(c.canon.artistId)) continue;
-    seen.add(c.canon.artistId); out.push(c.canon.artistId);
-    if (out.length >= max) break;
-  }
-  return out;
+// Text for a song the ranker did not write about (the "known" section, the reserves, and the fallback ranking):
+// the character worker's own note when there is one, otherwise a plain statement of where the song came from.
+function fallbackText(c) {
+  const s = c.sources.find((x) => x.type === 'character' && x.why) || c.sources.find((x) => x.why);
+  const tags = (c.sources.find((x) => x.traits && x.traits.length) || { traits: [] }).traits.slice(0, 4);
+  return { why: s ? s.why : isPoolOnly(c) ? 'Ses analizi: 30 saniyelik kesitlerin tınısı, enerjisi ve temposu bu şarkıya çok yakın ölçüldü.' : 'Dinleyici verilerinde bu şarkıyla birlikte dinleniyor.', tags };
 }
 
 // Used only when the ranking call fails: measured audio similarity first (when there is one), then source agreement.
 function fallbackRank(candidates) {
-  const weight = (c) => (hasAudio(c) ? c.audio * 100 : 55) + typeCount(c) * 4 + (c.sources.some((s) => s.type === 'character') ? 2 : 0) + (c.sources.some((s) => s.type === 'community') ? 1 : 0) - (c.sameTitle ? 40 : 0);
-  return candidates.map((c, ref) => ({ ref, w: weight(c) })).sort((a, b) => b.w - a.w || a.ref - b.ref).map(({ ref }) => {
-    const c = candidates[ref];
-    const s = c.sources.find((x) => x.type === 'character' && x.why) || c.sources.find((x) => x.why);
-    const tags = (c.sources.find((x) => x.traits && x.traits.length) || { traits: [] }).traits.slice(0, 4);
-    return { ref, why: s ? s.why : isPoolOnly(c) ? 'Ses analizi: 30 saniyelik kesitlerin tınısı, enerjisi ve temposu bu şarkıya çok yakın ölçüldü.' : 'Dinleyici verilerinde bu şarkıyla birlikte dinleniyor.', tags };
-  });
+  const weight = (c) => (hasAudio(c) ? c.audio * 100 : 55) + typeCount(c) * 4 + (c.sources.some((s) => s.type === 'character') ? 2 : 0) - (c.sameTitle ? 40 : 0);
+  return candidates.map((c, ref) => ({ ref, w: weight(c) })).sort((a, b) => b.w - a.w || a.ref - b.ref).map(({ ref }) => ({ ref, ...fallbackText(candidates[ref]) }));
+}
+
+// ---------- the stored list ----------
+// Caps of what one result stores besides the `count` main picks (so the popularity slider has something to reveal).
+const SECTIONS = { reserveMax: 8, knownMax: 6, megaMax: 1, knownReserveMax: 6, megaMin: 0.85 };
+
+/**
+ * Turns the ranker's picks into the stored, ordered list. Every item gets a section:
+ *   'main'     the first `count` lesser-known picks, in the ranker's order ("Keşifler")
+ *   'reserve'  further lesser-known picks (at most reserveMax), shown only when the slider asks for them
+ *   'known'    well-known songs that measure very close (at most knownMax; known tier >= scale.poolMin, at most megaMax
+ *              mega-hits and only at >= megaMin), by measured similarity ("Bilinen benzerler")
+ *   'reserve'  also: further well-known songs at or above the run's floor (at most knownReserveMax), slider only
+ * At most `perArtist` songs per artist over the whole list. The two orders (ranker's / measured) are merged by the
+ * measured value, each keeping its own order, so the array as a whole runs from most to least similar.
+ */
+function assemble(picks, ranked, all, { count, scale = { floor: AUDIO.low, poolMin: AUDIO.poolMin }, perArtist = 2, limits = SECTIONS } = {}) {
+  const artists = [], used = new Set();
+  const fits = (c) => !used.has(c) && artists.filter((a) => sameArtist(a, c.canon.artist)).length < perArtist;
+  const add = (list, c, text, section) => { used.add(c); artists.push(c.canon.artist); list.push({ candidate: c, why: text.why, tags: text.tags || [], section }); };
+  const lesser = [];
+  for (const p of picks) {
+    const c = ranked[p.ref];
+    if (!c || !isLesser(c) || !fits(c)) continue;
+    if (lesser.length >= count + limits.reserveMax) break;
+    add(lesser, c, p, lesser.length < count ? 'main' : 'reserve');
+  }
+  const famous = [], measuredAny = all.some(hasAudio);
+  let shown = 0, megas = 0, spare = 0;
+  const pool = all.filter((c) => tierLevel(c.tier) >= 2 && !c.sameTitle && (measuredAny ? hasAudio(c) : typeCount(c) > 1))
+    .sort((a, b) => (b.audio || 0) - (a.audio || 0) || typeCount(b) - typeCount(a));
+  for (const c of pool) {
+    if (!fits(c)) continue;
+    const mega = tierLevel(c.tier) === 3;
+    const close = !measuredAny ? !mega : mega ? c.audio >= limits.megaMin && megas < limits.megaMax : c.audio >= scale.poolMin;
+    if (close && shown < limits.knownMax) { add(famous, c, fallbackText(c), 'known'); shown++; if (mega) megas++; }
+    else if (measuredAny && c.audio >= scale.floor && spare < limits.knownReserveMax) { add(famous, c, fallbackText(c), 'reserve'); spare++; }
+  }
+  const out = [];
+  let i = 0, j = 0;
+  const val = (x) => (hasAudio(x.candidate) ? x.candidate.audio : Infinity);   // an unmeasured ranker pick keeps its place
+  while (i < lesser.length || j < famous.length) {
+    if (j >= famous.length || (i < lesser.length && val(lesser[i]) >= (famous[j].candidate.audio || 0))) out.push(lesser[i++]);
+    else out.push(famous[j++]);
+  }
+  return out;
 }
 
 // Compact, bounded view of the candidates for the ranking prompt.
@@ -160,13 +236,13 @@ function rankInput(candidates) {
   const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
   return candidates.map((c, ref) => {
     const o = { ref, artist: c.canon.artist, title: c.canon.title, audio: hasAudio(c) ? Math.round(c.audio * 100) / 100 : null, independent_sources: typeCount(c) };
+    if (c.tier) o.fame = c.tier === 'discovery' ? 'obscure' : 'lesser-known';
     if (c.sameTitle) o.sameTitle = true;
     if (isPoolOnly(c)) { o.sources = [{ type: 'audio_pool' }]; return o; }
-    o.sources = c.sources.slice(0, 5).map((s) => {
+    o.sources = c.sources.slice(0, 4).map((s) => {
       const x = { type: s.type };
-      if (s.type === 'community' && s.name) x.where = cut(s.name, 60);
-      if (s.evidence === 'snippet') x.weak_evidence = true;   // seen only in a search summary
-      if (s.why) x.note = cut(s.why, 220);
+      // Listener-data notes are one fixed sentence per source type: the type says it all.
+      if (s.why && s.type === 'character') x.note = cut(s.why, 160);
       if (s.traits && s.traits.length) x.traits = s.traits.slice(0, 4);
       return x;
     });
@@ -176,5 +252,5 @@ function rankInput(candidates) {
 
 module.exports = {
   dropReason, mergeRaw, selectForVerify, mergeVerified, enforceRank, fallbackRank, rankInput, typeCount, SOURCE_TYPES, normArtist,
-  addPool, selectForRank, expansionArtists, isPoolOnly, AUDIO, audioScale,
+  addPool, selectForRank, selectForMeasure, assemble, fallbackText, isPoolOnly, AUDIO, audioScale, SECTIONS,
 };

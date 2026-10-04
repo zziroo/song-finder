@@ -1,7 +1,9 @@
 # Benzer Şarkı Bulucu (song-finder)
 
 Bir şarkı linki (Spotify, YouTube, YouTube Music, Apple Music, Deezer) ya da `Sanatçı - Şarkı` metni alır; aynı sanatçının/türün
-popülerlerini değil, karakteri (ruh hali, tempo, enstrümanlar, vokal, prodüksiyon, dönem hissi) gerçekten benzeyen ~15 şarkı döndürür.
+popülerlerini değil, karakteri (ruh hali, tempo, enstrümanlar, vokal, prodüksiyon, dönem hissi) gerçekten benzeyen **az bilinen** şarkıları
+bulur: ana liste "Keşifler" (hedef 25), ayrıca sesi çok yakın ölçülen ama zaten bilinen şarkılar için kısa bir "Bilinen benzerler" bölümü.
+Her şarkı bilinirlik etiketi taşır (bkz. "Bilinirlik"); sonuç sayfasındaki **Bilinirlik** kaydırıcısı yeni arama yapmadan listeyi daraltır/genişletir.
 Benzerlik yalnız tahmin edilmez, **ölçülür**: kaynak şarkının ve her adayın 30 sn'lik önizlemesi bir ses modeliyle (CLAP) karşılaştırılır.
 Node 22+, tek npm bağımlılığı (`@huggingface/transformers`, yalnız ses ölçümü için) ve `ffmpeg`. Dil modeli olarak yerelde kurulu **Claude Code CLI** başsız kipte çalıştırılır (abonelik; API anahtarı/SDK yok).
 
@@ -52,12 +54,13 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 | `SF_MODEL_RESEARCH`, `SF_MODEL_RANK` | `sonnet` | Araştırma işçileri ve sıralama için model. |
 | `SF_MODEL_CHARACTER` | `SF_MODEL_RESEARCH` | Yalnız karakter işçisinin modeli. |
 | `SF_TIMEOUT_RESEARCH_S`, `SF_TIMEOUT_RANK_S` | `300`, `180` | İşçi başına kesin süre sınırı (aşılırsa süreç öldürülür). |
-| `SF_RESULT_COUNT` | `15` | Sonuç sayısı (5–25). |
+| `SF_RESULT_COUNT` | `25` | "Keşifler" listesinin hedef boyu (5–40). Yeterince az bilinen ve benzer aday yoksa daha az çıkar. "Bilinen benzerler" (en çok 6) ve kaydırıcı yedekleri (en çok 8 + 6) bunun üstüne saklanır. |
+| `SF_EFFORT` | boş | İsteğe bağlı; iki Claude çağrısına `--effort` olarak geçer (`low`, `medium`, `high`, `xhigh`, `max`; başka değer yok sayılır). Boşsa CLI varsayılanı. Denenmedi: düşük değerin karakter işçisini hızlandırıp aday kalitesini düşürüp düşürmediği ölçülmedi. |
 | `AUDIO_SIM` | `1` | `0`: ses ölçümü kapalı. Model/paket/ffmpeg yoksa da arama ölçümsüz tamamlanır. |
 | `AUDIO_MODEL_DIR` | `app/models` | `npm run fetch-model` ile doldurulan model dizini. Çalışma anında indirme yapılmaz. |
 | `AUDIO_CONCURRENCY`, `AUDIO_THREADS` | `1`, `1` | Aynı anda işlenen önizleme sayısı (1–4) ve çıkarım iş parçacığı (1–8). |
-| `AUDIO_MAX_TRACKS` | `180` | Bir aramada **hesaplanan** gömme sayısı için kesin üst sınır (önbellek isabetleri sayılmaz). |
-| `AUDIO_TIME_BUDGET_S` | `420` | Ses ölçümünün süre sınırı; aşılırsa kalan parçalar ölçümsüz kalır. Doğrulanmış adaylar aşaması başlarken süre yeniden başlar (yavaş bir araştırma aşaması bütçeyi tüketmesin), ama oturum başından en çok 2 katı geçebilir. Ham havuz, kaynaklı adaylara ayrılan `AUDIO_MAX_TRACKS` payını kullanamaz. |
+| `AUDIO_MAX_TRACKS` | `70` | Bir aramada **hesaplanan** gömme sayısı, kaynak şarkı dahil (önbellek isabetleri sayılmaz). Aramanın süresini asıl bu belirler: yayın makinesinde parça başına ~2,8 sn. Bölüşüm (`pipeline.audioBudget`): 1 kaynak şarkı, %20 ham havuz (ama kaynaklı adaylara en az 24 kalır), %40 dinleyici verisi, kalanı karakter işçisi; bir payın harcamadığı sonrakine kalır. |
+| `AUDIO_TIME_BUDGET_S` | `240` | Ses ölçümünün süre sınırı; aşılırsa kalan parçalar ölçümsüz kalır. Karakter işçisi bitince süre yeniden başlar (yavaş bir araştırma aşaması bütçeyi tüketmesin), ama oturum başından en çok 2 katı geçebilir. |
 | `FFMPEG_BIN` | `ffmpeg` | |
 | `CLAUDE_CODE_OAUTH_TOKEN` | boş | Konteynerde CLI kimliği. Uygulama okumaz, yalnız CLI'ye geçer. |
 
@@ -67,24 +70,72 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
    hiçbir zaman çekilmez. Spotify embed sayfası / YouTube oEmbed / iTunes lookup / Deezer track ile ad alınır, Deezer (yedek iTunes) aramasıyla
    kanonik hale getirilir. Bulunamazsa "Sanatçı - Şarkı yazın" hatası döner.
 2. **Aday toplama** (paralel; biri bozulursa diğerleri sürer):
-   - `lastfm` (anahtar varsa) ve `listenbrainz` (MusicBrainz kimliği üzerinden): dinleyici davranışı verisi. ListenBrainz'in tamamı (MusicBrainz aramaları, yeniden denemeler dahil) ~20 sn'lik tek bir süre sınırına bağlıdır; aşılırsa kaynak notla atlanır, aramayı geciktirmez.
-   - `community`: yalnız WebSearch/WebFetch yetkili Claude işçisi; forumlarda, listelerde gerçek kişilerin önerilerini kaynak URL'siyle toplar.
-     Sayfayı okuyamadıysa aday `evidence: snippet` olur.
-   - `character`: Claude işçisi önce karakter profilini çıkarır, sonra ~40 aday önerir. İstem şarkının müzikal DNA'sına
-     (ritim/groove, tempo, armoni, aranjman yayı, vokal tınısı, prodüksiyon imzası) bağlanır; adayların en az yarısı şarkının kendi
-     sahnesinin (aynı ülke + tür + dönem) **dışından** olmalıdır (`scope` alanı).
-   - **ham havuz** (`lib/pool.js`, LLM yok): Deezer'da kaynak sanatçının "radio" listesi ve en yakın 3 ilişkili sanatçının radyoları
-     (~80 parça). Havuz parçası tek başına hiçbir benzerlik iddiası taşımaz.
+   - `lastfm` (anahtar varsa, en çok 100 benzer parça) ve `listenbrainz` (MusicBrainz kimliği üzerinden, en çok 60): dinleyici davranışı verisi.
+     ListenBrainz'in tamamı (MusicBrainz aramaları, yeniden denemeler dahil) ~20 sn'lik tek bir süre sınırına bağlıdır; aşılırsa kaynak notla atlanır, aramayı geciktirmez.
+     Bu veriler saniyeler içinde gelir: karakter işçisi daha düşünürken doğrulanır, bilinirlikleri bulunur ve ölçülür (her kaynak kendi geçişinde).
+   - `character`: Claude işçisi önce karakter profilini çıkarır, sonra **keşif** odaklı 40–45 aday önerir: küçük ve orta ölçekli sanatçılar,
+     yerel sahneler, gözden kaçmış albüm parçaları; bilinen sanatçılardan en çok 8 ve yalnız single olmamış parçalar. İstem yine şarkının
+     müzikal DNA'sına (ritim/groove, tempo, armoni, aranjman yayı, vokal tınısı, prodüksiyon imzası) bağlıdır; adayların en az yarısı
+     şarkının kendi sahnesinin (aynı ülke + tür + dönem) **dışından** olmalıdır (`scope` alanı). Biter bitmez adayları doğrulanıp ölçüm
+     kuyruğuna girer (dinleyici verisinin ölçümünü beklemeden).
+   - **ham havuz** (`lib/pool.js`, LLM yok): Deezer'da kaynak sanatçının "radio" listesi (~80 parça; ilişkili sanatçıların radyoları
+     çıkarıldı: az bilinen parçaları kaynaktan uzak ölçülüyordu). Yalnız az bilinen parçaları ölçülür; tek başına hiçbir benzerlik iddiası taşımaz.
+   - Eski `community` (web topluluk önerileri) işçisi kaldırıldı: üç denemede 5, 0, 0 aday verdi. Onunla saklanmış
+     eski sonuçlar ve kullanım günlüğü kayıtları aynen gösterilir.
 3. **Doğrulama ve temizlik** (`lib/candidates.js`): kaynakların önerdiği her aday Deezer'da (yedek iTunes) bulunmalıdır; uydurma şarkılar burada elenir.
    Remaster/canlı/feat. ekleri yok sayılarak tekilleştirilir; kaynak şarkının kendisi, cover/remix sürümleri ve aynı sanatçının şarkıları atılır.
-4. **Ses benzerliği ölçümü** (`lib/audio.js`, `lib/audio-worker.js`): aşağıya bakın. Önce kaynakların önerdiği adaylar, sonra havuz ölçülür;
-   en yakın ölçülen ve sahne dışındaki en çok 3 sanatçının radyosu ikinci tur olarak eklenir (liste böyle sahnenin dışına taşar).
-5. **Sıralama**: araçsız bir Claude çağrısı. Girdi: profil + kaynak destekli adayların tümü (en çok 100) + havuzdan yalnız ölçümü
-   **≥ 0,75** olan en iyi 30 parça; her adayın yanında ölçülen `audio` değeri. Adaylara yalnız numarayla atıf yapabildiği için yeni şarkı
-   ekleyemez. Ölçümü 0,62'nin altında kalan aday, kaynak önermiş olsa bile düşürülür (yalnız topluluk kaynaklı, açıkça tematik bağlar hariç).
-   Sanatçı başına en çok 2 şarkı sunucuda da zorlanır. Çağrı başarısız olursa önce ölçüm, sonra kaynak sayısına göre yedek sıralama kullanılır.
-6. **Saklama**: sonuç `DATA_DIR/results/<id>.json` (`version: 2`; her sonuçta `audio` = ölçülen benzerlik ya da `null`; yalnız ölçümle
-   bulunanların kaynağı `audio`). Aynı şarkı tekrar aranırsa önbellekten gelir; "Yeniden ara" yeni bir çalıştırma başlatır.
+   Her adayın bilinirliği (`lib/popularity.js`) burada belirlenir.
+4. **Bilinirlik ön elemesi ve ses ölçümü** (`candidates.selectForMeasure`, `lib/audio.js`): gömme bütçesi önce az bilinen adaylara gider
+   (birden çok kaynağın önerdikleri, sonra karakter işçisininkiler); bilinen şarkılara yalnız "Bilinen benzerler" için birkaç yer, çok bilinenlere
+   en çok bir yer (o da iki bağımsız kaynak önerdiyse) ayrılır. Önbellekteki gömmeler bedavadır ve hep ölçülür. Sanatçı başına en çok 2 hesaplama.
+5. **Sıralama**: araçsız bir Claude çağrısı. Girdi: profil + yalnız **az bilinen** (keşif/az bilinen) adaylar: kaynak destekli olanlar
+   (en çok 50; ölçümü eşiğin 0,05 altında kalanlar hiç gönderilmez) + havuzdan yalnız ölçümü **≥ 0,75** olan en iyi 20 parça; her adayın yanında
+   ölçülen `audio` ve `fame`. Adaylara yalnız numarayla atıf yapabildiği için yeni şarkı ekleyemez; eşik altını düşürür.
+   Çağrı başarısız olursa önce ölçüm, sonra kaynak sayısına göre yedek sıralama kullanılır.
+6. **Listeyi kurma** (`candidates.assemble`): sıralayıcının ilk `SF_RESULT_COUNT` seçimi `main` ("Keşifler"), sonraki en çok 8'i `reserve`.
+   Bilinen şarkılardan ölçümü havuz eşiğinin (≥ 0,75, düşük ölçülen çalıştırmada uyarlanır) üstünde olanlar `known` ("Bilinen benzerler",
+   en çok 6); çok bilinen bir şarkı bu bölüme yalnız ≥ 0,85 ölçülürse ve en çok bir tane girer. Eşiğin altında kalıp çalıştırmanın tabanının
+   üstünde olan bilinenler `reserve` (en çok 6). Tüm listede sanatçı başına en çok 2 şarkı. Liste baştan sona ölçülen benzerliğe göre sıralı saklanır.
+7. **Saklama**: sonuç `DATA_DIR/results/<id>.json` (`version: 3`; her şarkıda `audio` = ölçülen benzerlik ya da `null`, `section`
+   (`main`/`known`/`reserve`), `tier` ve ham sinyal `popularity: {rank, fans}`; yalnız ölçümle bulunanların kaynağı `audio`).
+   `version: 2` sonuçlar (bölümsüz, bilinirliksiz) olduğu gibi tek liste olarak gösterilir. Aynı şarkı tekrar aranırsa önbellekten gelir;
+   "Yeniden ara" yeni bir çalıştırma başlatır. `stats.timings` aşama sürelerini, `stats.audio.budget` gömme bölüşümünü tutar (yalnız oturum sahibi görür).
+
+## Bilinirlik
+
+`lib/popularity.js`, ücretsiz iki Deezer sayısıyla dört kademe verir: parçanın `rank` değeri (0 – ~1 000 000; güncel dinlenmeyi izler,
+küçük pazarlarda sıkışıktır: Türkiye'nin her dönem hitleri 170–400 bin arasındadır) ve sanatçının takipçi sayısı `fans` (sanatçı başına bir istek,
+bellekte önbellekli; Türkiye için sıkışık değildir, "büyük sanatçının şarkısı"nı ayırır).
+
+| Kademe | Etiket | Kural (ilk tutan) |
+|---|---|---|
+| `mega` | çok bilinen | rank ≥ 800 bin, ya da fans ≥ 500 bin ve rank ≥ 600 bin |
+| `known` | bilinen | rank ≥ 400 bin, ya da fans ≥ 150 bin ve rank ≥ 150 bin |
+| `lesser` | az bilinen | rank ≥ 200 bin, ya da fans ≥ 150 bin (büyük sanatçının az dinlenen parçası hiçbir zaman "keşif" değildir) |
+| `discovery` | keşif | geri kalan |
+
+rank'ı olmayan (yalnız iTunes'ta bulunan) parça `lesser` sayılır; takipçi sorgusu başarısız olursa rank tek başına karar verir (başarısız
+sorgu 5 dakika tekrarlanmaz; aynı sanatçı için eşzamanlı sorgular tek isteği paylaşır, takipçi sorguları toplamda en çok 2 eşzamanlı).
+Doğrulanan adayların yarısından fazlası rank'sız çıkarsa ya da katalog sorgularının yarısından fazlası başarısız olursa (Deezer sorunu) sonuç
+bir notla gösterilir ama tohum önbelleğine yazılmaz (`cache: false`): aynı şarkının sonraki araması yeniden çalışır.
+
+**Kalibrasyon**: Deezer'da bulunan, elle sınıflandırılmış 64 parça (küresel hitlerden obskür parçalara, Türkçe ve yabancı, eski ve yeni).
+Sonuç: elle "bilinen" ya da "çok bilinen" denen 32 parçanın biri dışında hiçbiri az bilinen/keşif çıkmadı (Athena – Senden Benden Bizden:
+rank 211 bin, 62 bin takipçi → az bilinen); elle "obskür" denen 18 parçanın 12'si keşif, 4'ü az bilinen, 2'si bilinen (Tunng – Bullets
+rank 586 bin; Seksendört – Faili Meçhul, 340 bin takipçi); Türkiye'nin her dönem hitleri (Sezen Aksu – Gülümse, Duman – Senden Daha Güzel, Teoman – Paramparça) rank sıkışık olduğu için
+"çok bilinen" yerine "bilinen" çıkar, ikisi de ana listeye giremediği için sonucu değiştirmez. Hata yönü bilerek temkinlidir: elle "orta"
+denen 14 parçanın 8'i "bilinen" çıkar (ör. Grizzly Bear – Yet Again 460 bin, Big Star – Thirteen 442 bin). İlk gerçek denemede (Portugal. The Man –
+So Young) bilinen eşiği 480 binin üstündeydi ve 25'lik ana listenin 10'u rank'ı 417–480 bin olan uluslararası indie parçalarıydı; eşik
+400 bine indirildi (bu eşikle o 10 parça "bilinen" olur). İkinci ve üçüncü denemede (Duman – Senden Daha Güzel, Massive Attack – Teardrop) ana
+listeler 19 keşif + 6 az bilinen ve 2 keşif + 17 az bilinen çıktı.
+Bilinen sınır: rank güncel dinlenmeyi izlediği için, bugün küçük kalmış sanatçıların eski hitleri (ör. Eels – Novocaine For The Soul 235 bin,
+Sneaker Pimps – 6 Underground 360 bin) "az bilinen" görünebilir.
+
+**Kaydırıcı** (`public/filter.js`, saf fonksiyonlar): dört konum, "yalnız keşif" → "az bilinenler (varsayılan)" → "bilinenler dahil" → "hepsi".
+Varsayılan konum tam olarak iki bölümlü varsayılan görünümü (`main` + `known`) çizer. "Yalnız keşif" varsayılan görünümün keşif kademesindeki
+şarkılarını gösterir (yedekleri açmaz); üstteki konumlar varsayılan görünüme kademesi konuma kadar olan yedekleri ekler. Her konum, bir üstündekinin
+alt kümesidir; liste benzerlik sırasını korur. Yeni istek yapılmaz; görünen sayı başlıkta güncellenir.
+Son konum `localStorage`'da (`sf.popPos`) tutulur; depolama kapalıysa sayfa varsayılanla çalışır. Bilinirlik verisi olmayan eski sonuçlarda kaydırıcı gizlidir.
 
 **Kullanım günlüğü** (`lib/usage.js`): boru hattını gerçekten çalıştıran her arama (önbellek isabeti değil), başarılı ya da başarısız,
 `DATA_DIR/usage.jsonl` dosyasına tek satır JSON olarak eklenir (sıralı eklenir; yazma hatası aramayı bozmaz). Satır: `ts`, `label`
@@ -94,8 +145,9 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 Dosya yoksa ilk açılışta saklanan sonuçlardan (`createdAt`, `stats`) oluşturulur (`backfilled: true`). Okurken yalnız dosyanın son ~4 MB'ı
 ve en yeni 500 satır alınır; bozuk satır atlanır.
 
-Aynı anda tek arama çalışır, en çok 3 arama sırada bekler; fazlası "meşgul" hatası alır. Soğuk önbellekle bir arama bu makinede 3–4 dakika sürer
-(v1: ~1 dk); sürenin çoğu ~160 parçanın ölçümüdür.
+Aynı anda tek arama çalışır, en çok 3 arama sırada bekler; fazlası "meşgul" hatası alır. Geliştirme makinesinde (parça başına 1,2–1,6 sn)
+üç gerçek arama 151–165 sn sürdü; en uzun tek adım karakter işçisidir (45–97 sn), ölçüm onunla paralel yürür. Yayın makinesinde (~2,8 sn/parça)
+59–69 hesaplanan gömmeyle tahmin ~3,5–4 dakikadır (ölçülmedi).
 
 ## Ses benzerliği
 
@@ -164,7 +216,10 @@ Caddy parçasındaki `{?query}` yer tutucusu yeni bir Caddy sürümü ister (esk
 
 - **Reddit**: `reddit.com/*.json` 403. PullPush arşivi denendi: ilk istekte 429 ve "does not provide free scraping resources for agents"
   yanıtı verdi, sonuçlar da gürültülüydü; eklenmedi.
-- Topluluk işçisi bu yüzden hâlâ zayıf (üç denemede 5, 0 ve 0 aday). Listeyi asıl taşıyan ölçüm + karakter işçisi + ham havuz.
+- Topluluk işçisi bu yüzden zayıftı (üç denemede 5, 0 ve 0 aday) ve kaldırıldı. Listeyi taşıyan: dinleyici verisi + ölçüm + karakter işçisi + ham havuz.
+- Karakter işçisinin adaylarının bir kısmı katalogda bulunmaz (denemelerde %0, %24, %8) ve bulunanların ~%40–55'i bilinirlik elemesine takılır.
+- Türünün "kanon"u yüksek rank'lı olan şarkılarda (ör. trip-hop) yeterince az bilinen ve benzer aday kalmayabilir: Massive Attack – Teardrop
+  denemesinde ana liste 25 yerine 19 çıktı.
 - Ölçüm 30 sn'lik kesite bakar; kesit şarkının tipik olmayan bir bölümüyse yanıltabilir. Yalnız ölçümle bulunan parçaların açıklama
   metnini sıralayıcı kendi bilgisinden yazar, ölçümden değil.
 - Deezer radyo listeleri her çağrıda değişir: aynı şarkı yeniden arandığında havuz ve sonuç biraz farklı çıkar.
@@ -174,6 +229,6 @@ Caddy parçasındaki `{?query}` yer tutucusu yeni bir Caddy sürümü ister (esk
 - Docker imajı (root sahipli kod, `PORT`'a bağlı sağlık denetimi dahil) derlenmedi ve çalıştırılmadı (CLI kurulumu, `CLAUDE_CODE_OAUTH_TOKEN` ile kimlik, salt okunur dosya sistemi; yeni:
   ffmpeg kurulumu, `npm ci --ignore-scripts` ile onnxruntime-node'un Linux ikilisi, modelin imaja gömülmesi).
 - Ses ölçümünün yayın sunucusundaki (2 paylaşımlı vCPU) hızı ölçülmedi; yavaşsa `AUDIO_MAX_TRACKS` düşürülmeli.
-- Arayüzdeki ses benzerliği göstergesi gerçek tarayıcıda görülmedi (betik sahte DOM ile çalıştırılıp denendi).
+- `SF_EFFORT` gerçek bir aramada denenmedi (yalnız argümanın CLI'ye geçişi birim testle denendi).
 - Last.fm kaynağı API anahtarı olmadan denenemedi.
 - Caddy arkasında gerçek önekli yayın denenmedi (yerelde `BASE_PATH` ile önekli istekler ve çerez yolu denendi).

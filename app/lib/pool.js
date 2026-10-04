@@ -1,5 +1,5 @@
 'use strict';
-// Raw candidate pool: cheap catalogue neighbours (Deezer artist radios) gathered without any LLM.
+// Raw candidate pool: cheap catalogue neighbours (the seed artist's Deezer radio) gathered without any LLM.
 // A pool track carries NO claim of similarity. It only matters later if its measured audio similarity is high.
 const cat = require('./catalog');
 const { dropReason } = require('./candidates');
@@ -29,27 +29,19 @@ function mergePool(lists, seed, { max = 100, perArtist = 3, exclude = new Set() 
       if (keys.has(key)) continue;
       if (artists.filter((a) => sameArtist(a, c.artist)).length >= perArtist) continue;
       keys.add(key); artists.push(c.artist);
-      out.push({ key, canon: c, via });
+      out.push({ key, canon: c, sources: [], via });
     }
   }
   return out;
 }
 
-// Pool around the seed: the seed artist's radio plus the radios of its closest related artists.
-async function seedPool(seed, { max = 90 } = {}) {
-  if (!seed.artistId) return { tracks: [], related: [], note: 'Deezer sanatçı kimliği yok' };
-  const soft = (p) => p.catch(() => []);
-  const [radio, related] = await Promise.all([soft(cat.deezerArtistRadio(seed.artistId, 80)), soft(cat.deezerRelatedArtists(seed.artistId, 20))]);
-  const more = await Promise.all(related.slice(0, 3).map((a) => soft(cat.deezerArtistRadio(a.id, 40))));
-  const lists = [{ via: 'radio', tracks: radio }, ...more.map((tracks) => ({ via: 'related', tracks }))];
-  const tracks = mergePool(lists, seed, { max });
-  return { tracks, related, note: tracks.length ? '' : 'Deezer radyo listesi boş' };
+// Pool around the seed: the seed artist's radio (one request, ~80 tracks, mostly lesser-known). The radios of related
+// artists were dropped: their lesser-known tracks measured far from the seed (median 0.59 against 0.71 for this radio).
+async function seedPool(seed, { max = 80 } = {}) {
+  if (!seed.artistId) return { tracks: [], note: 'Deezer sanatçı kimliği yok' };
+  const radio = await cat.deezerArtistRadio(seed.artistId, 80).catch(() => []);
+  const tracks = mergePool([{ via: 'radio', tracks: radio }], seed, { max, perArtist: 2 });
+  return { tracks, note: tracks.length ? '' : 'Deezer radyo listesi boş' };
 }
 
-// Second hop: radios of artists whose candidates measured closest to the seed (how the pool leaves the seed's scene).
-async function expandPool(artistIds, seed, { max = 40, exclude } = {}) {
-  const lists = await Promise.all(artistIds.map(async (id) => ({ via: 'expand', tracks: await cat.deezerArtistRadio(id, 40).catch(() => []) })));
-  return mergePool(lists, seed, { max, exclude });
-}
-
-module.exports = { seedPool, expandPool, mergePool, usable };
+module.exports = { seedPool, mergePool, usable };

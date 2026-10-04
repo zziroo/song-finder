@@ -90,11 +90,12 @@ class EmbeddingCache {
  * source-backed candidates always find budget left.
  */
 class AudioSession {
-  // `spawnWorker` and `available` exist for tests (a fake worker, no model on disk).
-  constructor(cfg, { spawnWorker, available } = {}) {
+  // `spawnWorker`, `available` and `fetchPreview` exist for tests (a fake worker, no model on disk, no network).
+  constructor(cfg, { spawnWorker, available, fetchPreview } = {}) {
     this.cfg = cfg;
     this.cache = new EmbeddingCache(cfg.DATA_DIR);
     this.spawnWorker = spawnWorker || defaultSpawn;
+    this.fetchPreview = fetchPreview || deezerPreview;
     this.reason = !cfg.AUDIO_SIM ? 'AUDIO_SIM=0' : available === true ? '' : !packagePresent() ? 'npm paketi kurulu değil (npm ci)' : !modelPresent(cfg.AUDIO_MODEL_DIR) ? 'model dosyaları yok (npm run fetch-model)' : '';
     this.enabled = !this.reason;
     this.stats = { embedded: 0, cached: 0, failed: 0, skipped: 0, workMs: 0 };
@@ -118,30 +119,45 @@ class AudioSession {
     if (!p) { p = this._embed(track, priority).catch(() => null); this.memo.set(track.key, p); }
     return p;
   }
+  // True when embed() for this track costs nothing: already asked for in this search, or on disk. A disk hit is counted
+  // and remembered here, so the pipeline can plan its budget around what really has to be computed.
+  async has(track) {
+    if (this.closed || !this.enabled || !track || !track.key || !KEY_RE.test(track.key)) return false;
+    if (this.memo.has(track.key)) return true;
+    const hit = await this.cache.get(track.key);
+    if (!hit || this.memo.has(track.key)) return this.memo.has(track.key);
+    this.stats.cached++;
+    this.memo.set(track.key, Promise.resolve(hit));
+    return true;
+  }
   async _embed(track, priority) {
     const hit = await this.cache.get(track.key);
     if (hit) { this.stats.cached++; return hit; }
     let vec = await this._job(track, previewAudioUrl(track.preview), priority);
     if (vec === 'retry' && track.deezerId) {
-      // Signed Deezer URLs expire: ask for a fresh one once.
-      const fresh = previewAudioUrl(await deezerPreview(track.deezerId).catch(() => null));
-      vec = fresh ? await this._job(track, fresh, priority) : null;
+      // Signed Deezer URLs expire: ask for a fresh one once. The retry is the same track, so it does not count again.
+      const fresh = previewAudioUrl(await this.fetchPreview(track.deezerId).catch(() => null));
+      vec = fresh ? await this._job(track, fresh, priority, true) : null;
     }
     if (!(vec instanceof Float32Array)) { this.stats.failed++; return null; }
     this.stats.embedded++;
     await this.cache.put(track.key, vec).catch((e) => console.error('audio cache write failed:', e.message));
     return vec;
   }
-  async _job(track, url, priority) {
+  // `retry`: a second job for a track that already counted against the budget (expired preview URL).
+  async _job(track, url, priority, retry = false) {
     if (!url) {
       if (!track.deezerId) return null;
-      url = previewAudioUrl(await deezerPreview(track.deezerId).catch(() => null));
+      url = previewAudioUrl(await this.fetchPreview(track.deezerId).catch(() => null));
       if (!url) return null;
     }
     const isPool = priority >= POOL_PRIORITY;
-    if (this.dead || this.started >= this.cfg.AUDIO_MAX_TRACKS || (isPool && this.poolStarted >= this.poolLimit) || Date.now() > this.deadline) { this.stats.skipped++; return null; }
-    this.started++;
-    if (isPool) this.poolStarted++;
+    if (this.dead || Date.now() > this.deadline) { this.stats.skipped++; return null; }
+    if (!retry) {
+      if (this.started >= this.cfg.AUDIO_MAX_TRACKS || (isPool && this.poolStarted >= this.poolLimit)) { this.stats.skipped++; return null; }
+      this.started++;
+      if (isPool) this.poolStarted++;
+    }
     return new Promise((resolve) => {
       this.queue.push({ id: this.nextId++, url, priority, resolve });
       this.queue.sort((a, b) => a.priority - b.priority || a.id - b.id);

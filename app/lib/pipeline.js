@@ -1,5 +1,6 @@
 'use strict';
-// resolve -> gather (parallel sources + raw pool) -> verify against the catalogue -> measure audio similarity -> rank -> store
+// resolve -> gather (listener data + raw pool are verified and measured while the character worker is still thinking)
+// -> verify the character worker's candidates -> popularity pre-filter -> measure audio similarity -> rank -> store
 const { resolveSeed, userError } = require('./resolve');
 const { findTrack } = require('./catalog');
 const sources = require('./sources');
@@ -8,23 +9,36 @@ const pool = require('./pool');
 const { AudioSession, trackKey, cosine, round3 } = require('./audio');
 const { songKey } = require('./text');
 const { failureReason } = require('./usage');
+const { assignTiers, isLesser, tierCounts, popularityDegraded } = require('./popularity');
 const {
-  mergeRaw, selectForVerify, mergeVerified, enforceRank, fallbackRank, rankInput,
-  addPool, selectForRank, expansionArtists, isPoolOnly, audioScale,
+  mergeRaw, selectForVerify, mergeVerified, fallbackRank, rankInput,
+  addPool, selectForRank, selectForMeasure, assemble, isPoolOnly, audioScale, SECTIONS,
 } = require('./candidates');
 
-const MAX_VERIFY = 110;
+const MAX_VERIFY_LISTENER = 90;   // catalogue lookups for listener-data candidates (done while the character worker runs)
+const MAX_VERIFY = 140;           // candidates checked per search, all sources together
 const VERIFY_CONCURRENCY = 4;
-const POOL_SHARE = 0.45;        // share of the per-search embedding budget the first raw pool may use (an upper bound, see poolBudget)
-const EXPAND_MAX = 40;          // second-hop pool tracks
+const POOL_SHARE = 0.2;           // share of the per-search embedding budget the raw pool may compute
+const LISTENER_SHARE = 0.4;       // ... and the listener-data candidates; the character worker's candidates get the rest
+const LB_SHARE = 0.3;             // part of the listener share held for ListenBrainz while it has not answered yet
+const MIN_BACKED = 24;            // embeddings kept for source-backed candidates before the pool gets any
 const errText = (e) => String((e && e.message) || 'hata').slice(0, 160);
 // Worker failures: the detail (CLI stderr / model text can end up in the message) goes to the server log only;
 // what is stored with the result is a generic note.
 const WORKER_FAILED = 'Bu kaynak çalıştırılamadı (ayrıntı sunucu günlüğünde).';
+const POPULARITY_MISSING = 'Birçok şarkının bilinirlik verisi alınamadı; listede bilinen şarkılar da olabilir. Bu sonuç önbelleğe alınmadı.';
 
-// How many embeddings the first raw pool may compute: its share of the budget, but never so many that the seed (1) and
-// up to MAX_VERIFY source-backed candidates could no longer all be measured within AUDIO_MAX_TRACKS.
-const poolBudget = (maxTracks, { share = POOL_SHARE, reserve = MAX_VERIFY } = {}) => Math.max(0, Math.min(Math.floor(maxTracks * share), maxTracks - 1 - reserve));
+// How the embeddings one search may COMPUTE (AUDIO_MAX_TRACKS, cache hits are free) are split. The parts always add up
+// to maxTracks: the seed, the raw pool, the listener-data candidates (both measured early, in the background) and the
+// character worker's candidates, which arrive last and so need a share nobody else can spend. Whatever a part leaves
+// unused goes to the next one. On a tiny budget the pool gets nothing.
+function audioBudget(maxTracks) {
+  const rest = Math.max(0, maxTracks - 1);
+  const poolPart = Math.max(0, Math.min(Math.floor(maxTracks * POOL_SHARE), rest - MIN_BACKED));
+  const listener = Math.min(Math.floor(maxTracks * LISTENER_SHARE), Math.floor((rest - poolPart) / 2));
+  return { seed: rest < maxTracks ? 1 : 0, pool: poolPart, listener, character: rest - poolPart - listener };
+}
+const poolBudget = (maxTracks) => audioBudget(maxTracks).pool;
 
 async function mapPool(items, n, fn) {
   let i = 0;
@@ -48,6 +62,7 @@ function usageTotal(calls) {
 }
 // What the audio worker needs to find a track's 30 s preview (works for catalogue records and for the seed).
 const trackOf = (c) => ({ key: trackKey(c), preview: c.preview || c.previewUrl || null, deezerId: c.deezerId || null });
+const measurable = (c) => !!trackKey(c.canon) && !!(c.canon.hasPreview || c.canon.previewUrl);
 
 /**
  * @param {{ref:object, raw:string, refresh:boolean}} payload  validated input reference
@@ -94,39 +109,65 @@ async function runSearch({ ref, raw, refresh }, emit, { cfg, store, usage }) {
 async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, background = [], rec = { calls: [] } }) {
   // ---------- gather ----------
   emit({ t: 'stage', stage: 'gather' });
+  const tGather = Date.now();
+  const timings = { resolveMs: tGather - t0 };
   const srcStats = {}, calls = rec.calls;
   const mark = (source, status, extra = {}) => { srcStats[source] = { status, ...extra }; emit({ t: 'source', source, status, ...extra }); };
   const activity = (source) => (e) => emit({ t: 'activity', source, tool: e.tool, text: e.text });
-  let profile = null, familiarity = null, tags = [], communityNote = '', characterScope = null;
+  let profile = null, familiarity = null, tags = [], characterScope = null;
 
   // Audio: the seed is embedded first; everything else is compared against it.
   let seedVec = null, aDone = 0, aTotal = 0;
   const seedVecP = audio.enabled ? audio.embed(trackOf(seed), 0) : Promise.resolve(null);
+  const measuredBy = new Map();   // track key -> measured value (or null = failed): later passes carry it over
   const measure = async (cands, priority) => {
     if (!seedVec || !cands.length) return;
-    aTotal += cands.length;
+    // The progress counts new work only: a track this search already has (or the disk cache holds) costs nothing.
+    const work = cands.filter((c) => !c.cached).length;
+    aTotal += work;
     await Promise.all(cands.map(async (c) => {
       const v = await audio.embed(trackOf(c.canon), priority);
       const s = v ? cosine(seedVec, v) : null;
       c.audio = s === null ? null : round3(s);
+      measuredBy.set(trackKey(c.canon), c.audio);
+      if (c.cached) return;
       aDone++;
       if (aDone % 8 === 0 || aDone === aTotal) emit({ t: 'audio', done: aDone, total: aTotal });
     }));
   };
-  // Raw pool (no LLM): fetched and measured in the background while the research workers run.
-  const poolCap = poolBudget(cfg.AUDIO_MAX_TRACKS);
-  audio.poolLimit = poolCap;   // the raw pool cannot eat the budget the source-backed candidates need
+  // One batch of candidates: popularity tiers, then the pre-filter (which of them are worth an embedding), then the
+  // measurement. `left` is what the search may still compute; a batch takes its picks out of it before measuring, so
+  // batches running side by side cannot spend the same embedding twice.
+  const budget = audioBudget(cfg.AUDIO_MAX_TRACKS);
+  let left = Math.max(0, cfg.AUDIO_MAX_TRACKS - 1);
+  const backedArtists = [], poolArtists = [];
+  // `max` is a function: it is read only at the moment of picking, after the lookups this batch had to wait for.
+  const measureBatch = async (cands, { max, priority, knownMax = 0, megaMax = 0, artists = backedArtists, onPicked }) => {
+    await assignTiers(cands);
+    seedVec = seedVec || await seedVecP;
+    if (!seedVec) return;
+    const fresh = cands.filter((c) => c.audio === undefined && measurable(c));
+    await Promise.all(fresh.map(async (c) => { c.cached = await audio.has(trackOf(c.canon)); }));
+    const picks = selectForMeasure(fresh, { budget: Math.min(max(), left), knownMax, megaMax, artists });
+    const computed = picks.filter((c) => !c.cached).length;
+    left -= computed;
+    if (onPicked) onPicked(computed);
+    await measure(picks, priority);
+  };
+
+  // Raw pool (no LLM): fetched and measured in the background while the research worker runs. Lesser-known tracks only.
   const poolTask = (async () => {
-    const none = { tracks: [], related: [] };
-    if (!audio.enabled) { mark('audio', 'skipped', { note: audio.reason }); return none; }
+    if (!audio.enabled) { mark('audio', 'skipped', { note: audio.reason }); return []; }
     mark('audio', 'running');
     try {
       seedVec = await seedVecP;
-      if (!seedVec) { mark('audio', 'failed', { note: audio.reason || 'kaynak şarkının önizlemesi analiz edilemedi' }); return none; }
-      const p = await pool.seedPool(seed, { max: poolCap });
-      await measure(p.tracks, 2);
-      return p;
-    } catch (e) { console.error('pool failed:', errText(e)); return none; }
+      if (!seedVec) { mark('audio', 'failed', { note: audio.reason || 'kaynak şarkının önizlemesi analiz edilemedi' }); return []; }
+      const p = await pool.seedPool(seed);
+      await assignTiers(p.tracks);
+      const lesser = p.tracks.filter(isLesser);
+      await measureBatch(lesser, { max: () => budget.pool, priority: 2, artists: poolArtists });
+      return lesser;
+    } catch (e) { console.error('pool failed:', errText(e)); return []; }
   })();
   background.push(poolTask);
 
@@ -148,20 +189,6 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
       return r.candidates.map((c) => ({ artist: c.artist, title: c.title, url: c.url, score: c.score, why: 'ListenBrainz dinleme oturumlarında bu şarkıyla birlikte çalınıyor.' }));
     } catch (e) { mark('listenbrainz', 'failed', { note: errText(e) }); return []; }
   };
-  const community = async () => {
-    mark('community', 'running');
-    try {
-      const { data, run } = await workers.communityWorker(seed, cfg, activity('community'));
-      calls.push(usageEntry('community', cfg.MODEL_RESEARCH, run, true));
-      communityNote = data.notes;
-      mark('community', 'done', { count: data.candidates.length, note: data.notes });
-      return data.candidates.map((c) => ({ artist: c.artist, title: c.title, name: c.sourceName, url: c.sourceUrl, why: c.why, evidence: c.evidence }));
-    } catch (e) {
-      calls.push(usageEntry('community', cfg.MODEL_RESEARCH, e.run || e.partial, false));
-      console.error('community worker failed:', errText(e));
-      mark('community', 'failed', { note: WORKER_FAILED }); return [];
-    }
-  };
   const character = async () => {
     mark('character', 'running');
     try {
@@ -178,68 +205,136 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
       mark('character', 'failed', { note: WORKER_FAILED }); return [];
     }
   };
-  const [lf, lb, cm, ch] = await Promise.all([lastfm(), listenbrainz(), community(), character()]);
+
+  // Catalogue lookups, remembered per raw candidate so the early (listener) pass and the final pass never repeat one.
+  const looked = new Map();
+  let lookups = 0, lookupErrors = 0;
+  const verify = async (cands, onProgress) => {
+    let done = 0, found = 0;
+    await mapPool(cands, VERIFY_CONCURRENCY, async (rawCand) => {
+      if (!looked.has(rawCand.key)) {
+        let canon = null;
+        lookups++;
+        try { canon = await findTrack(rawCand.artist, rawCand.title); } catch { lookupErrors++; }
+        looked.set(rawCand.key, canon);
+      }
+      if (looked.get(rawCand.key)) found++;
+      done++;
+      if (onProgress && (done % 4 === 0 || done === cands.length)) onProgress(done, found);
+    });
+    return cands.map((rawCand) => ({ raw: rawCand, canon: looked.get(rawCand.key) || null }));
+  };
+
+  // Listener data arrives within seconds: it is verified and measured right away, in the background.
+  // Each source gets its own pass (a slow ListenBrainz must not hold Last.fm's candidates back); they share one budget.
+  // While a source has not picked yet, part of the shared budget stays reserved for it (ListenBrainz LB_SHARE, Last.fm
+  // the rest), so whichever source answers first cannot take every slot. A reservation ends as soon as its source has
+  // picked or settled without candidates (empty, skipped, failed); a source that was held back by it is then topped up.
+  let lf = [], lb = [], listenerLeft = budget.listener;
+  const lbReserve = Math.round(budget.listener * LB_SHARE);
+  const reserve = { lastfm: budget.listener - lbReserve, listenbrainz: lbReserve };
+  const pending = { lastfm: true, listenbrainz: true };
+  const settled = {};   // type -> its early candidates, once its pass is over
+  const otherOf = (type) => (type === 'lastfm' ? 'listenbrainz' : 'lastfm');
+  const listenerMax = (type) => Math.max(0, listenerLeft - (pending[otherOf(type)] ? reserve[otherOf(type)] : 0));
+  const earlyPass = async (type, items) => {
+    let cands = [];
+    try {
+      if (items.length) {
+        const early = mergeRaw([{ type, items }], seed);
+        cands = mergeVerified(await verify(selectForVerify(early.candidates, MAX_VERIFY_LISTENER)), seed);
+        await measureBatch(cands, {
+          max: () => listenerMax(type), priority: 1, knownMax: type === 'lastfm' ? 5 : 1, megaMax: type === 'lastfm' ? 1 : 0,
+          onPicked: (n) => { listenerLeft -= n; pending[type] = false; },
+        });
+      }
+    } catch (e) { console.error('early listener pass failed:', errText(e)); }
+    pending[type] = false;
+    settled[type] = cands;
+    if (!settled[otherOf(type)]) return;
+    // The last pass to end: a source that picked while the other still held its reservation gets what is left
+    // (lesser-known candidates only; whatever is already measured is skipped).
+    for (const t of ['lastfm', 'listenbrainz']) {
+      if (!settled[t].length || listenerLeft <= 0) continue;
+      try {
+        await measureBatch(settled[t], { max: () => listenerLeft, priority: 1, onPicked: (n) => { listenerLeft -= n; } });
+      } catch (e) { console.error('early listener top-up failed:', errText(e)); }
+    }
+  };
+  const listenerTask = (async () => {
+    await Promise.all([
+      lastfm().then((items) => { lf = items; return earlyPass('lastfm', items); }),
+      listenbrainz().then((items) => { lb = items; return earlyPass('listenbrainz', items); }),
+    ]);
+    listenerLeft = 0;   // both listener passes are over: what they left goes to the character worker's candidates
+    timings.listenerMs = Date.now() - tGather;
+  })();
+  background.push(listenerTask);
+  const ch = await character();
+  timings.characterMs = Date.now() - tGather;
+  audio.beginPhase();   // the research phase may have been slow: what is measured from here on gets a fresh time budget (hard-capped)
+  // The character worker's candidates are looked up and queued for measurement at once, while the listener pass may
+  // still be measuring: the audio worker never idles through a lookup phase, and the final pass below finds them done.
+  // Whatever the listener pass has not picked yet stays reserved for it (left - listenerLeft); the final pass gives the
+  // character candidates that missed out here whatever is left over.
+  const characterTask = (async () => {
+    try {
+      const early = mergeRaw([{ type: 'character', items: ch }], seed);
+      const cands = mergeVerified(await verify(selectForVerify(early.candidates, MAX_VERIFY)), seed);
+      await measureBatch(cands, { max: () => left - listenerLeft, priority: 1, knownMax: 3 });
+    } catch (e) { console.error('early character pass failed:', errText(e)); }
+  })();
+  background.push(characterTask);
+  await Promise.all([listenerTask, characterTask]);
+  timings.gatherMs = Date.now() - tGather;
 
   // ---------- verify & clean ----------
-  const merged = mergeRaw([
-    { type: 'lastfm', items: lf }, { type: 'listenbrainz', items: lb }, { type: 'community', items: cm }, { type: 'character', items: ch },
-  ], seed);
-  const toVerify = selectForVerify(merged.candidates, MAX_VERIFY);
+  const tVerify = Date.now();
+  const merged = mergeRaw([{ type: 'lastfm', items: lf }, { type: 'listenbrainz', items: lb }, { type: 'character', items: ch }], seed);
+  // Every candidate the early passes already looked up stays (its lookup and measurement are done and often it is one
+  // of the deep, lesser-known positions); MAX_VERIFY caps only the new lookups, with the multi-source priority.
+  const carried = merged.candidates.filter((c) => looked.has(c.key));
+  const added = new Set(selectForVerify(merged.candidates.filter((c) => !looked.has(c.key)), Math.max(0, MAX_VERIFY - carried.length)));
+  const toVerify = merged.candidates.filter((c) => looked.has(c.key) || added.has(c));
   emit({ t: 'stage', stage: 'verify', total: toVerify.length });
-  const pairs = [];
-  let done = 0, found = 0, lookupErrors = 0;
-  await mapPool(toVerify, VERIFY_CONCURRENCY, async (rawCand) => {
-    let canon = null;
-    try { canon = await findTrack(rawCand.artist, rawCand.title); } catch { lookupErrors++; }
-    if (canon) found++;
-    pairs.push({ raw: rawCand, canon });
-    done++;
-    if (done % 4 === 0 || done === toVerify.length) emit({ t: 'verify', done, total: toVerify.length, found });
-  });
-  // Keep the original (source) order stable regardless of lookup timing.
-  pairs.sort((a, b) => toVerify.indexOf(a.raw) - toVerify.indexOf(b.raw));
+  const pairs = await verify(toVerify, (done, found) => emit({ t: 'verify', done, total: toVerify.length, found }));
   const verified = mergeVerified(pairs, seed);
+  await assignTiers(verified);
+  timings.verifyMs = Date.now() - tVerify;
 
   // ---------- measured audio similarity ----------
-  // Source-backed candidates first (they jump the queue), then whatever is left of the pool, then one second hop.
+  // What the early passes measured is carried over (no second embedding). The rest of the budget goes to the candidates
+  // not measured yet (named by two sources: only now can a mega-hit qualify), then to what is left of the pool.
+  const tAudio = Date.now();
+  for (const c of verified) { const k = trackKey(c.canon); if (measuredBy.has(k)) c.audio = measuredBy.get(k); }
   emit({ t: 'stage', stage: 'audio', total: verified.length });
   seedVec = await seedVecP;
-  audio.beginPhase();       // the research phase may have been slow: the verified candidates get a fresh time budget (hard-capped)
-  await measure(verified, 1);
-  const firstPool = await poolTask;
-  audio.poolLimit = Infinity;   // second hop: whatever budget the verified candidates left over
-  let all = addPool(verified, firstPool.tracks, seed);
-  let expanded = 0;
-  if (seedVec) {
-    try {
-      const covered = [seed.artistId, ...firstPool.related.map((a) => a.id)].filter(Boolean);
-      const artistIds = expansionArtists(all, covered);
-      if (artistIds.length) {
-        const extra = await pool.expandPool(artistIds, seed, { max: EXPAND_MAX, exclude: new Set(all.map((c) => c.key)) });
-        await measure(extra, 2);
-        all = addPool(all, extra, seed);
-        expanded = artistIds.length;
-      }
-    } catch (e) { console.error('pool expansion failed:', errText(e)); }
-    const measured = all.filter((c) => typeof c.audio === 'number').length;
-    mark('audio', measured ? 'done' : 'failed', { count: measured, note: measured ? '' : (audio.reason || 'hiçbir önizleme analiz edilemedi') });
-  }
+  await measureBatch(verified, { max: () => left, priority: 1, knownMax: 2, megaMax: 1 });
+  const poolTracks = await poolTask;
+  if (seedVec && left > 0) await measureBatch(poolTracks, { max: () => left, priority: 2, artists: poolArtists });
+  for (const c of verified) if (typeof c.audio !== 'number') c.audio = null;
+  const all = addPool(verified, poolTracks, seed);
+  const measuredCount = all.filter((c) => typeof c.audio === 'number').length;
+  if (seedVec) mark('audio', measuredCount ? 'done' : 'failed', { count: measuredCount, note: measuredCount ? '' : (audio.reason || 'hiçbir önizleme analiz edilemedi') });
+  timings.audioMs = Date.now() - tAudio;
+
   const scale = audioScale(all);
-  const forRank = selectForRank(all, { poolMin: scale.poolMin });
+  const forRank = selectForRank(all, { poolMin: scale.poolMin, floor: scale.floor });
   if (!forRank.length) {
-    const unreachable = toVerify.length && lookupErrors === toVerify.length;
+    const unreachable = lookups && lookupErrors === lookups;
     const err = userError(unreachable
       ? 'Müzik kataloğuna (Deezer/iTunes) ulaşılamadı; biraz sonra tekrar deneyin.'
-      : 'Bu şarkı için doğrulanabilir benzer şarkı adayı bulunamadı. Biraz sonra "yeniden ara" ile tekrar deneyin.', 502);
+      : 'Bu şarkı için doğrulanabilir, az bilinen benzer şarkı adayı bulunamadı. Biraz sonra "yeniden ara" ile tekrar deneyin.', 502);
     err.reason = unreachable ? 'catalog_unreachable' : 'no_candidates';
     throw err;
   }
 
   // ---------- rank ----------
+  const tRank = Date.now();
   emit({ t: 'stage', stage: 'rank', total: forRank.length });
   let picks, rankFallback = false;
   try {
-    const { data, run } = await workers.rankWorker({ seed, profile, tags, candidates: rankInput(forRank), audioFloor: scale.floor, count: cfg.RESULT_COUNT }, cfg);
+    const { data, run } = await workers.rankWorker({ seed, profile, tags, candidates: rankInput(forRank), audioFloor: scale.floor, count: cfg.RESULT_COUNT + SECTIONS.reserveMax }, cfg);
     calls.push(usageEntry('rank', cfg.MODEL_RANK, run, true));
     picks = data.results;
   } catch (e) {
@@ -247,33 +342,50 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
     console.error('rank failed:', errText(e));
     picks = fallbackRank(forRank); rankFallback = true;
   }
-  const top = enforceRank(picks, forRank, cfg.RESULT_COUNT);
+  timings.rankMs = Date.now() - tRank;
+  // Main picks, reserves, the "known" section and its reserves, as one list ordered from most to least similar.
+  const list = assemble(picks, forRank, all, { count: cfg.RESULT_COUNT, scale });
 
   // ---------- store ----------
   emit({ t: 'stage', stage: 'save' });
-  const results = top.map(({ candidate: c, why, tags: tg }, i) => ({
+  const results = list.map(({ candidate: c, why, tags: tg, section }, i) => ({
     rank: i + 1, title: c.canon.title, artist: c.canon.artist, album: c.canon.album || '', cover: c.canon.cover || null,
     deezerId: c.canon.deezerId || null, appleUrl: c.canon.appleUrl || null, previewUrl: c.canon.previewUrl || null,
     why, tags: tg,
     audio: typeof c.audio === 'number' ? c.audio : null,   // measured similarity of the 30 s excerpts (0-1); null = not measured
+    section,                                               // 'main' | 'known' | 'reserve' (see candidates.assemble)
+    tier: c.tier || null, popularity: c.popularity || null,   // how well known: tier + the raw signal {rank, fans}
     sources: isPoolOnly(c)
       ? [{ type: 'audio', name: null, url: null, why: 'Hiçbir kaynak önermedi: katalog komşuları arasından yalnızca ölçülen ses benzerliğiyle bulundu.' }]
-      : c.sources.map((s) => ({ type: s.type, name: s.name || null, url: s.url || null, why: s.why || '', ...(s.evidence ? { evidence: s.evidence } : {}) })),
+      : c.sources.map((s) => ({ type: s.type, name: s.name || null, url: s.url || null, why: s.why || '' })),
   }));
   // Candidates the catalogue did not confirm (possible hallucinations or songs missing from Deezer/iTunes), kept for inspection.
   const unverified = pairs.filter((p) => !p.canon).slice(0, 40).map((p) => ({ artist: p.raw.artist, title: p.raw.title, sources: [...new Set(p.raw.sources.map((s) => s.type))] }));
   const poolOnly = all.filter(isPoolOnly);
-  rec.measured = all.filter((c) => typeof c.audio === 'number').length;
+  const fromCharacter = (x) => x.sources.some((s) => s.type === 'character');
+  if (characterScope) {
+    // How many of the character worker's candidates exist in the catalogue, and how well known the surviving ones are.
+    characterScope.checked = pairs.filter((p) => fromCharacter(p.raw)).length;
+    characterScope.verified = pairs.filter((p) => p.canon && fromCharacter(p.raw)).length;
+    characterScope.tiers = tierCounts(verified.filter(fromCharacter));
+  }
+  rec.measured = measuredCount;
+  // Popularity data missing for many songs (Deezer trouble): a well-known song may sit among the lesser-known ones. The
+  // result is kept and shown with a note, but the next search for this seed runs fresh instead of reusing it.
+  const degraded = popularityDegraded({ cands: verified, lookups, lookupErrors });
+  const section = (name) => results.filter((r) => r.section === name).length;
   const saved = await store.save({
-    version: 2, createdAt: new Date().toISOString(), key, input: { kind: ref.kind, raw: String(raw).slice(0, 300) },
-    seed, profile, familiarity, lastfmTags: tags, communityNote, results,
+    version: 3, createdAt: new Date().toISOString(), key, cache: !degraded, input: { kind: ref.kind, raw: String(raw).slice(0, 300) },
+    seed, profile, familiarity, lastfmTags: tags, results,
     stats: {
-      elapsedMs: Date.now() - t0, sources: srcStats, rankFallback,
+      elapsedMs: Date.now() - t0, timings, sources: srcStats, rankFallback,
+      ...(degraded ? { notice: POPULARITY_MISSING } : {}),
       candidates: {
-        raw: merged.total, droppedSeedRelated: merged.dropped, unique: merged.candidates.length, checked: toVerify.length, verified: verified.length,
+        raw: merged.total, droppedSeedRelated: merged.dropped, unique: merged.candidates.length, checked: toVerify.length, carried: carried.length, verified: verified.length,
         pool: poolOnly.length, ranked: forRank.length, poolRanked: forRank.filter(isPoolOnly).length,
+        tiers: tierCounts(all), main: section('main'), known: section('known'), reserve: section('reserve'),
       },
-      audio: { ...audio.summary(), seed: !!seedVec, measured: all.filter((c) => typeof c.audio === 'number').length, expandedArtists: expanded },
+      audio: { ...audio.summary(), seed: !!seedVec, measured: measuredCount, budget: { ...budget, unused: left }, floor: scale.floor, poolMin: scale.poolMin },
       character: characterScope,
       unverified,
       usage: { calls, total: usageTotal(calls) },
@@ -282,4 +394,4 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
   return { id: saved.id, cached: false };
 }
 
-module.exports = { runSearch, poolBudget };
+module.exports = { runSearch, audioBudget, poolBudget };

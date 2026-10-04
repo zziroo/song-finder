@@ -14,6 +14,7 @@ function basePath(v) {
 }
 
 const MIN_PASSWORD = 16;
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];   // `claude --help`: --effort <level>
 
 function load(env = process.env) {
   const APP_PASSWORD = env.APP_PASSWORD || '';
@@ -39,17 +40,20 @@ function load(env = process.env) {
     MODEL_RANK: model(env.SF_MODEL_RANK),
     TIMEOUT_RESEARCH_MS: int(env.SF_TIMEOUT_RESEARCH_S, 300, 30, 900) * 1000,
     TIMEOUT_RANK_MS: int(env.SF_TIMEOUT_RANK_S, 180, 30, 600) * 1000,
-    RESULT_COUNT: int(env.SF_RESULT_COUNT, 15, 5, 25),
+    RESULT_COUNT: int(env.SF_RESULT_COUNT, 25, 5, 40),   // size of the main ("Keşifler") list; reserves and the known section come on top
+    EFFORT: EFFORTS.includes(env.SF_EFFORT) ? env.SF_EFFORT : '',   // passed to the CLI as --effort when set
     MAX_QUEUE: 3,
     // Measured audio similarity (CLAP embeddings of 30 s previews). Optional: the search works without it.
     AUDIO_SIM: env.AUDIO_SIM !== '0',
     AUDIO_MODEL_DIR: path.resolve(env.AUDIO_MODEL_DIR || path.join(__dirname, '..', 'models')),
     AUDIO_CONCURRENCY: int(env.AUDIO_CONCURRENCY, 1, 1, 4),      // previews in flight (download + decode); inference is serial
     AUDIO_THREADS: int(env.AUDIO_THREADS, 1, 1, 8),              // CPU threads for inference
-    AUDIO_MAX_TRACKS: int(env.AUDIO_MAX_TRACKS, 180, 10, 400),   // hard cap on embeddings computed per search (cache hits are free)
-    AUDIO_TIME_BUDGET_MS: int(env.AUDIO_TIME_BUDGET_S, 420, 30, 1800) * 1000,
+    // Embeddings computed per search, the seed included (cache hits are free). This is what a search costs in time:
+    // 70 x ~2.8 s on the 1-CPU production box is about 3.3 minutes of measuring, much of it while the character worker runs.
+    AUDIO_MAX_TRACKS: int(env.AUDIO_MAX_TRACKS, 70, 10, 400),
+    AUDIO_TIME_BUDGET_MS: int(env.AUDIO_TIME_BUDGET_S, 240, 30, 1800) * 1000,
     FFMPEG_BIN: env.FFMPEG_BIN || 'ffmpeg',
   };
 }
 
-module.exports = { load, basePath, MIN_PASSWORD };
+module.exports = { load, basePath, MIN_PASSWORD, EFFORTS };

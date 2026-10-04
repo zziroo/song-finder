@@ -6,7 +6,11 @@
   const IMG_HOST = /^https:\/\/(?:(?:[a-z0-9-]+\.)+(?:dzcdn\.net|mzstatic\.com|spotifycdn\.com)|i\.scdn\.co)\//;
   const AUDIO_HOST = /^https:\/\/(?:(?:[a-z0-9-]+\.)+dzcdn\.net|audio-ssl\.itunes\.apple\.com)\//;
   const SOURCE_LABEL = { lastfm: 'Last.fm', listenbrainz: 'ListenBrainz', community: 'Topluluk önerileri (web)', character: 'Karakter analizi', audio: 'Ses analizi (ölçüm)' };
-  const SOURCE_ORDER = ['lastfm', 'listenbrainz', 'community', 'character', 'audio'];
+  // Rows of the progress panel. 'community' (a removed worker) still appears as a badge on results stored before.
+  const SOURCE_ORDER = ['lastfm', 'listenbrainz', 'character', 'audio'];
+  const BADGE_TYPES = SOURCE_ORDER.concat('community');
+  const F = window.SFFilter;   // filter.js: popularity tiers and the slider's filtering
+  const POS_KEY = 'sf.popPos';
 
   let session = { authRequired: false, authed: false, share: true };
   let es = null, pollTimer = null, tickTimer = null, jobId = null, applied = 0, startedAt = 0;
@@ -125,10 +129,9 @@
       srcState[ev.source] = { status: ev.status, count: ev.count, note: ev.note };
       renderSources();
       const finished = SOURCE_ORDER.filter((s) => srcState[s] && srcState[s].status !== 'running').length;
-      $('progFill').style.width = (12 + finished * 10) + '%';
-    } else if (ev.t === 'activity' && SOURCE_ORDER.includes(ev.source)) {
-      const who = ev.source === 'community' ? 'Topluluk' : 'Karakter';
-      $('progActivity').textContent = who + ': ' + (ev.tool === 'search' ? 'aranıyor “' + ev.text + '”' : 'okunuyor ' + ev.text);
+      $('progFill').style.width = (12 + finished * 13) + '%';
+    } else if (ev.t === 'activity' && ev.source === 'character') {
+      $('progActivity').textContent = 'Karakter: ' + (ev.tool === 'search' ? 'aranıyor “' + ev.text + '”' : 'okunuyor ' + ev.text);
     } else if (ev.t === 'audio') {
       // Measured in the background from the start; only the counter in the source list moves.
       srcState.audio = { status: 'running', done: ev.done, total: ev.total };
@@ -247,7 +250,7 @@
     return out;
   }
   function sourceBadge(src) {
-    const type = SOURCE_ORDER.includes(src.type) ? src.type : 'community';
+    const type = BADGE_TYPES.includes(src.type) ? src.type : 'community';
     // Community badges show the link's own host: a name supplied by the model could impersonate another site.
     const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
     let label = type === 'community' ? (host(src.url) || 'Web') : type === 'character' ? 'Karakter analizi' : type === 'audio' ? 'Yalnız ses analiziyle bulundu' : SOURCE_LABEL[type];
@@ -270,7 +273,15 @@
     return el('div', { cls: 'sim ' + level, title: '30 saniyelik önizlemelerin ölçülen akustik benzerliği (tını, enerji, tempo hissi). Sözlere ve anlama bakmaz.' },
       [el('span', { cls: 'sim-bar' }, [fill]), el('span', { cls: 'sim-text', text: 'ses benzerliği %' + pct })]);
   }
-  function renderCard(s) {
+  // How well known the song is (absent on results stored before tiers existed). The raw numbers go into the tooltip.
+  function tierTag(s) {
+    if (F.levelOf(s) === null) return null;
+    const p = s.popularity && typeof s.popularity === 'object' ? s.popularity : {};
+    const hint = [Number.isFinite(p.rank) ? 'Deezer popülerlik puanı ' + fmtInt(p.rank) : '', Number.isFinite(p.fans) ? 'sanatçının takipçisi ' + fmtInt(p.fans) : ''].filter(Boolean).join(' · ');
+    return el('span', { cls: 'tier ' + s.tier, text: F.TIER_LABEL[s.tier], title: hint || 'Bilinirlik verisi yok' });
+  }
+  // no: the number shown in the visible list; s.rank: the song's place in the stored result (what the preview API takes).
+  function renderCard(s, no) {
     const img = el('img', { cls: 'cover hidden' }); img.alt = ''; img.loading = 'lazy';
     setCover(img, s.cover);
     const left = el('div', { cls: 'left' }, [img]);
@@ -279,8 +290,8 @@
       b.addEventListener('click', () => play(b, s, s.rank));
       left.appendChild(b);
     }
-    const title = el('div', { cls: 'title' }, [el('span', { cls: 'no', text: s.rank + '.' }), document.createTextNode(String(s.title))]);
-    const body = el('div', { cls: 'body' }, [title, el('div', { cls: 'artist', text: s.artist }), audioMeter(s.audio), el('p', { cls: 'why', text: s.why })]);
+    const title = el('div', { cls: 'title' }, [el('span', { cls: 'no', text: no + '.' }), document.createTextNode(String(s.title))]);
+    const body = el('div', { cls: 'body' }, [title, el('div', { cls: 'artist', text: s.artist }), el('div', { cls: 'meta-row' }, [tierTag(s), audioMeter(s.audio)]), el('p', { cls: 'why', text: s.why })]);
     if (Array.isArray(s.tags) && s.tags.length) body.appendChild(el('div', { cls: 'tags' }, s.tags.slice(0, 6).map((t) => el('span', { cls: 'tag', text: t }))));
     if (Array.isArray(s.sources) && s.sources.length) body.appendChild(el('div', { cls: 'row' }, s.sources.slice(0, 8).map(sourceBadge)));
     body.appendChild(el('div', { cls: 'row links' }, songLinks(s)));
@@ -313,8 +324,39 @@
     const failed = Object.keys(st.sources || {}).filter((k) => st.sources[k].status === 'failed').map((k) => SOURCE_LABEL[k] || k);
     if (failed.length) parts.push('çalışmayan kaynak: ' + failed.join(', '));
     if (st.rankFallback) parts.push('sıralama yedek yöntemle yapıldı');
+    if (st.notice) parts.push(st.notice);
     $('stats').textContent = parts.join(' · ');
   }
+  // ---------- popularity slider ----------
+  // The last position is remembered per browser; the page works the same when storage is unavailable.
+  function loadPos() { try { const v = localStorage.getItem(POS_KEY); return v === null ? F.DEFAULT_POS : F.clampPos(v); } catch { return F.DEFAULT_POS; } }
+  function savePos(p) { try { localStorage.setItem(POS_KEY, String(p)); } catch { /* private mode / storage disabled */ } }
+  let popPos = loadPos();
+  // Draws the lists of the current result for the slider position. Nothing is fetched: the stored result already holds
+  // every song the slider can reveal.
+  function renderLists() {
+    const v = F.visible(current && current.results, popPos);
+    show($('popCtl'), v.tiered);
+    $('popRange').value = String(v.pos);
+    $('popLabel').textContent = v.tiered ? F.POSITIONS[v.pos].label : '';
+    $('popRange').setAttribute('aria-valuetext', v.tiered ? F.POSITIONS[v.pos].label : '');
+    $('mainTitle').textContent = v.tiered ? F.POSITIONS[v.pos].title : 'Benzer şarkılar';
+    $('mainCount').textContent = '(' + fmtInt(v.main.length) + ')';
+    const cards = $('cards'); clear(cards);
+    v.main.forEach((x, i) => cards.appendChild(renderCard(x, i + 1)));
+    show($('mainEmpty'), v.tiered && !v.main.length);
+    const known = $('knownCards'); clear(known);
+    v.known.forEach((x, i) => known.appendChild(renderCard(x, i + 1)));
+    $('knownCount').textContent = '(' + fmtInt(v.known.length) + ')';
+    show($('knownBlock'), v.known.length > 0);
+  }
+  $('popRange').addEventListener('input', () => {
+    popPos = F.clampPos($('popRange').value);
+    savePos(popPos);
+    stopAudio();   // the playing card may be about to disappear
+    renderLists();
+  });
+
   function render(r, cached) {
     current = r;
     stopAudio();
@@ -330,8 +372,7 @@
     sp.onclick = () => play(sp, s, 0);
     show($('shareBtn'), !!session.share || session.authed);
     renderProfile(r.profile);
-    const cards = $('cards'); clear(cards);
-    (Array.isArray(r.results) ? r.results : []).forEach((x) => cards.appendChild(renderCard(x)));
+    renderLists();
     renderStats(r, cached);
     show($('result'), true);
     applySession();

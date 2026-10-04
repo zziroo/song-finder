@@ -6,15 +6,19 @@ const { usable, mergePool } = require('../lib/pool');
 const x = require('../lib/extract');
 const { songKey } = require('../lib/text');
 
-test('poolBudget: the pool never takes the budget the seed and the verified candidates need', () => {
-  const { poolBudget } = require('../lib/pipeline');
-  assert.equal(poolBudget(180), 69);                      // 180 - 1 seed - 110 verified; below the 45% share (81)
-  assert.equal(poolBudget(400), 180);                     // plenty of room: the 45% share applies
-  assert.equal(poolBudget(10), 0);                        // tiny budget: all of it is for seed + source-backed candidates
-  assert.equal(poolBudget(111), 0);
-  assert.equal(poolBudget(112), 1);
-  for (const max of [150, 180, 250, 400]) assert.ok(1 + 110 + poolBudget(max) <= max, String(max));
-  assert.equal(poolBudget(180, { share: 0.45, reserve: 40 }), 81);
+test('audioBudget: seed + pool + listener + character always add up to AUDIO_MAX_TRACKS; the pool comes last', () => {
+  const { audioBudget, poolBudget } = require('../lib/pipeline');
+  assert.deepEqual(audioBudget(70), { seed: 1, pool: 14, listener: 27, character: 28 });   // the default
+  assert.deepEqual(audioBudget(10), { seed: 1, pool: 0, listener: 4, character: 5 });      // tiny budget: nothing for the pool
+  assert.equal(poolBudget(25), 0);                        // 24 source-backed embeddings come before any pool track
+  assert.equal(poolBudget(26), 1);
+  assert.equal(poolBudget(400), 80);                      // plenty of room: the 20% share applies
+  for (let max = 10; max <= 400; max++) {
+    const b = audioBudget(max);
+    assert.equal(b.seed + b.pool + b.listener + b.character, max, String(max));
+    assert.ok(b.pool >= 0 && b.listener >= 0 && b.character >= b.listener, String(max));   // the late arrivals never get less
+    assert.ok(b.listener + b.character >= Math.min(24, max - 1), String(max));
+  }
 });
 
 const seed = { title: 'Senden Daha Güzel', artist: 'Duman', artists: ['Duman'], deezerId: 1, artistId: 10 };
@@ -38,14 +42,16 @@ test('addPool: pool tracks carry no source; a track a source also named stays so
 
 test('selectForRank: pool-only tracks reach the ranker only with a high measured similarity', () => {
   const all = [
-    backed('A', 'low but vouched', 0.4), backed('B', 'unmeasured', null),
+    backed('A', 'low but vouched', 0.6), backed('B', 'unmeasured', null), backed('F', 'far below the floor', 0.4),
+    { ...backed('K', 'well known', 0.9), tier: 'known' }, { ...backed('M', 'mega hit', 0.95), tier: 'mega' },
     { ...poolTrack('P1', 'close', 0.84), sources: [] }, { ...poolTrack('P2', 'meh', 0.7), sources: [] }, { ...poolTrack('P3', 'unmeasured', null), sources: [] },
     { ...poolTrack('P1', 'close two', 0.8), sources: [] }, { ...poolTrack('P1', 'close three', 0.79), sources: [] },
   ];
   const picked = c.selectForRank(all).map((k) => k.canon.title);
-  assert.deepEqual(picked, ['low but vouched', 'unmeasured', 'close', 'close two']);   // 0.70 and null pool tracks stay out; max 2 per artist
+  // 0.70 and null pool tracks stay out; max 2 per artist; well-known songs and clear misses never reach the ranker
+  assert.deepEqual(picked, ['low but vouched', 'unmeasured', 'close', 'close two']);
   // Without any measurement (audio off) nothing from the pool is shown.
-  assert.deepEqual(c.selectForRank(all.map((k) => ({ ...k, audio: null }))).map((k) => k.canon.title), ['low but vouched', 'unmeasured']);
+  assert.deepEqual(c.selectForRank(all.map((k) => ({ ...k, audio: null }))).map((k) => k.canon.title), ['low but vouched', 'unmeasured', 'far below the floor']);
   // Too many backed candidates: the ones measuring lowest are cut first.
   const many = Array.from({ length: 30 }, (_, i) => backed('X' + i, 't' + i, i / 30));
   const kept = c.selectForRank(many, { maxBacked: 10 });
@@ -65,11 +71,6 @@ test('fallbackRank puts measured similarity before source counts', () => {
   const order = c.fallbackRank(cands).map((p) => cands[p.ref].canon.title);
   assert.deepEqual(order, ['pool, closest', 'one source, close', 'unmeasured', 'two sources, far']);
   assert.ok(c.fallbackRank(cands)[0].why.length > 10);
-});
-
-test('expansionArtists: best-measuring artists outside the already covered scene', () => {
-  const k = (artistId, audio) => ({ canon: { artistId }, audio, sources: [] });
-  assert.deepEqual(c.expansionArtists([k(10, 0.9), k(11, 0.85), k(20, 0.8), k(21, 0.79), k(20, 0.78), k(22, 0.5), k(null, 0.95), k(23, null)], [10, 11]), [20, 21]);
 });
 
 test('pool: filters seed-related and non-studio tracks, caps per artist, dedupes', () => {

@@ -6,6 +6,7 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Benzer Şarkı Bulucu</title>
 <link rel="stylesheet" href="style.css">
+<script src="filter.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -17,7 +18,7 @@
       <button id="logoutBtn" type="button" class="ghost small hidden">Çıkış</button>
     </div>
   </div>
-  <p class="sub">Bir şarkı ver; aynı sanatçının ya da türün popülerlerini değil, havası, temposu, sazı ve sesi gerçekten benzeyenleri bulsun.</p>
+  <p class="sub">Bir şarkı ver; herkesin bildiği şarkıları değil, havası, temposu, sazı ve sesi gerçekten benzeyen az bilinen şarkıları bulsun.</p>
 
   <form id="loginForm" class="search hidden" autocomplete="off">
     <input id="pw" name="password" type="password" maxlength="256" placeholder="Parola" autocomplete="current-password" required>
@@ -61,8 +62,21 @@
     <p id="profileDistinct" class="distinct muted"></p>
   </section>
 
-  <h2 class="section-title">Benzer şarkılar</h2>
+  <div class="list-head">
+    <h2 class="section-title"><span id="mainTitle">Benzer şarkılar</span> <span id="mainCount" class="count"></span></h2>
+    <div id="popCtl" class="popctl hidden">
+      <label for="popRange">Bilinirlik</label>
+      <input id="popRange" type="range" min="0" max="3" step="1" value="1">
+      <span id="popLabel" class="muted"></span>
+    </div>
+  </div>
+  <p id="mainEmpty" class="muted hidden">Bu ayarda gösterilecek şarkı yok; bilinirlik ayarını yükseltin.</p>
   <section id="cards" class="songs"></section>
+  <div id="knownBlock" class="hidden">
+    <h2 class="section-title">Bilinen benzerler <span id="knownCount" class="count"></span></h2>
+    <p class="muted known-note">Sesi çok yakın ölçülen ama zaten bilinen şarkılar; keşiflerden ayrı tutulur.</p>
+    <section id="knownCards" class="songs"></section>
+  </div>
   <p id="stats" class="muted foot"></p>
 </main>
 
