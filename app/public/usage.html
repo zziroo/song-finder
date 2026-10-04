@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Kullanım - Benzer Şarkı Bulucu</title>
+<link rel="stylesheet" href="style.css">
+<script src="usage.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="head-row">
+    <h1>Kullanım</h1>
+    <div class="head-actions"><a class="btn ghost small" href="./">← Ana sayfa</a></div>
+  </div>
+  <p class="sub">Maliyet, CLI'nin bildirdiği varsayımsal bir API fiyatı karşılığıdır; aramalar gerçekte Claude aboneliğinin kullanım limitlerinden düşer.</p>
+</header>
+
+<p id="msg" class="error hidden" role="alert"></p>
+<p id="denied" class="panel hidden">Bu sayfayı görmek için giriş yapmalısınız. <a href="./">Ana sayfaya dönüp giriş yapın.</a></p>
+
+<main id="content" class="hidden">
+  <section id="tiles" class="tiles" aria-label="Özet"></section>
+  <h2 class="section-title">Aramalar</h2>
+  <p id="empty" class="muted hidden">Henüz kayıtlı arama yok.</p>
+  <table id="table" class="usage hidden">
+    <thead>
+      <tr><th>Tarih</th><th>Şarkı</th><th>Durum</th><th>Süre</th><th>Model</th><th>Token</th><th>Maliyet</th><th><span class="sr-only">Ayrıntı</span></th></tr>
+    </thead>
+  </table>
+  <p id="foot" class="muted foot"></p>
+</main>
+</body>
+</html>

@@ -44,7 +44,7 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 | `APP_PASSWORD` | boş | Giriş parolası, **en az 16 karakter** (daha kısaysa sunucu başlamaz; örn. `node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"`). Boşsa giriş kapalı ve sunucu **yalnız 127.0.0.1**'i dinler. Genel giriş freni doğru parolayı asla engellemez (sahibi kilitlememek için), yani dağıtık denemelere karşı asıl koruma istemci başına geri çekilme ve parola uzunluğudur. |
 | `HOST` | `0.0.0.0` | Yalnız parola varken geçerli. |
 | `BASE_PATH` | boş | Yayın öneki (`/song-finder`). Oturum çerezinin `Path` değeri; önek soyulmadan gelen istekler de kabul edilir. |
-| `DATA_DIR` | `./data` | Sonuç JSON'ları, geçmiş dizini, oturum özetleri. Depoya girmez. |
+| `DATA_DIR` | `./data` | Sonuç JSON'ları, geçmiş dizini, oturum özetleri, `usage.jsonl` (kullanım günlüğü). Depoya girmez. |
 | `SHARE_RESULTS` | `1` | `1`: sonuç sayfası linki bilen herkese açık (kimlik 128 bit rastgele). `0`: yalnız giriş yapan. Geçmiş listesi hiçbir zaman açık değildir. |
 | `COOKIE_SECURE` | boş | `1`: çerez her zaman `Secure`. Normalde `X-Forwarded-Proto: https` görülünce eklenir. |
 | `LASTFM_API_KEY` | boş | Last.fm `track.getSimilar` / `getTopTags`. Boşsa kaynak atlanır. |
@@ -86,6 +86,14 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 6. **Saklama**: sonuç `DATA_DIR/results/<id>.json` (`version: 2`; her sonuçta `audio` = ölçülen benzerlik ya da `null`; yalnız ölçümle
    bulunanların kaynağı `audio`). Aynı şarkı tekrar aranırsa önbellekten gelir; "Yeniden ara" yeni bir çalıştırma başlatır.
 
+**Kullanım günlüğü** (`lib/usage.js`): boru hattını gerçekten çalıştıran her arama (önbellek isabeti değil), başarılı ya da başarısız,
+`DATA_DIR/usage.jsonl` dosyasına tek satır JSON olarak eklenir (sıralı eklenir; yazma hatası aramayı bozmaz). Satır: `ts`, `label`
+("Sanatçı – Şarkı"), `status` (`ok`/`failed`), `reason` (`catalog_unreachable`/`no_candidates`/`internal`; ham hata metni yazılmaz), `resultId`,
+`elapsedMs`, `calls[]` (`worker`, `model`, `ok`, `input`, `output`, `cacheRead`, `cacheWrite`, `costUsd`, `durationMs`, `turns`) ve
+`audio` (`measured`, `embedded`, `cached`, `msPerTrack`). Şarkı çözümlenemeden biten aramalar işçi çalıştırmadığı için kaydedilmez.
+Dosya yoksa ilk açılışta saklanan sonuçlardan (`createdAt`, `stats`) oluşturulur (`backfilled: true`). Okurken yalnız dosyanın son ~4 MB'ı
+ve en yeni 500 satır alınır; bozuk satır atlanır.
+
 Aynı anda tek arama çalışır, en çok 3 arama sırada bekler; fazlası "meşgul" hatası alır. Soğuk önbellekle bir arama bu makinede 3–4 dakika sürer
 (v1: ~1 dk); sürenin çoğu ~160 parçanın ölçümüdür.
 
@@ -118,6 +126,7 @@ Tüm yollar göreli kullanılır (önek bağımsız). Durum değiştirenler yaln
 - `POST api/search` `{q, refresh?}` → `{jobId}` (giriş gerekir)
 - `GET api/job/<id>/events` → SSE ilerleme (`stage`, `seed`, `source`, `activity`, `profile`, `verify`, sonunda `done {id}` ya da `fail {error}`); `GET api/job/<id>` aynı bilginin yoklama sürümü (giriş gerekir)
 - `GET api/history` → geçmiş aramalar (giriş gerekir)
+- `GET api/usage` → `{items, totals}`: kullanım günlüğündeki en yeni 500 arama (yeniden eskiye) ve bugün (Europe/Istanbul takvim günü) / son 7 gün / listelenenlerin toplamı (arama sayısı, token türleri, varsayımsal maliyet, süre). **Her zaman** oturum sahibine özeldir, `SHARE_RESULTS=1` olsa da. Sayfa: `usage.html` (ana sayfadaki "Kullanım" bağlantısı yalnız girişliyken görünür). Maliyet CLI'nin bildirdiği varsayımsal API fiyatı karşılığıdır; gerçekte abonelik limitinden düşer.
 - `GET api/result/<id>` → saklanan sonuç (`SHARE_RESULTS=1` ise linkle açık). Sayfa adresi: `?r=<id>`
 - `GET api/preview?r=<sonuç kimliği>&i=<n>` → taze 30 sn önizleme URL'si (Deezer URL'leri imzalı ve süreli olduğu için çalma anında alınır). `i=0` kaynak şarkı, `i=n` (n ≥ 1) sonuçların n. sırasıdır; Deezer kimliği sunucuda saklanan sonuçtan bulunur, çağıran veremez (girişsiz paylaşım sayfası bu yolu kullanır). Yalnız oturum sahibi `?id=<deezerId>` da verebilir. Deezer sırası ~1,5 sn'den fazla birikmişse `503`; yanıtlar ~60 sn önbelleğe alınır, aynı anda gelen aynı istekler tek aramada birleşir.
 - `GET healthz`

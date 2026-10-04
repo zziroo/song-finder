@@ -58,7 +58,11 @@ button.small { padding: .3rem .65rem; font-size: .85rem; }
 /* header */
 .top { padding-top: 4px; }
 .head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.head-row button { margin-bottom: 4px; }
+.head-actions { margin-bottom: 4px; display: flex; gap: 8px; align-items: center; flex: none; }
+a.btn { display: inline-flex; align-items: center; justify-content: center; font-weight: 600; border-radius: 10px; padding: .55rem .95rem; text-decoration: none; background: var(--primary); border: 1px solid var(--primary); color: var(--primary-ink); }
+a.btn.ghost { background: var(--surface); color: var(--text); border-color: var(--border); }
+a.btn.ghost:hover { background: var(--surface-2); }
+a.btn.small { padding: .3rem .65rem; font-size: .85rem; }
 .search { display: flex; gap: 8px; }
 .search input { flex: 1; }
 .error { color: var(--danger); background: var(--danger-soft); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); padding: 10px 12px; border-radius: 10px; font-size: .9rem; }
@@ -144,4 +148,40 @@ a.flag:hover { filter: brightness(.96); text-decoration: underline; }
   .seed .actions { flex-direction: row; flex-wrap: wrap; width: 100%; }
   .song { padding: 12px; gap: 12px; }
   .song .cover { width: 60px; height: 60px; }
+}
+
+/* usage page */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 18px 0; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px 16px; min-width: 0; overflow-wrap: anywhere; }
+.tile-n { font-size: 1.25rem; font-weight: 800; }
+table.usage { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+table.usage th { text-align: left; font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 10px 10px; border-bottom: 1px solid var(--border); }
+table.usage td { padding: 10px; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; font-size: .88rem; }
+table.usage tbody:last-child td { border-bottom: 0; }
+table.usage td.act { text-align: right; }
+table.usage td .muted { font-size: .78rem; }
+table.usage tr.more td { background: var(--surface-2); }
+.pill { display: inline-flex; padding: .12rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 700; }
+.pill.ok { background: var(--success-soft); color: var(--success); }
+.pill.bad { background: var(--danger-soft); color: var(--danger); }
+.ok-t { color: var(--success); font-weight: 600; }
+.bad-t { color: var(--danger); font-weight: 600; }
+.detail p { margin: 8px 0 0; }
+.wk { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.wk li { padding: 8px 10px; background: var(--surface); border-radius: 10px; overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  .tiles { grid-template-columns: 1fr; gap: 8px; }
+  table.usage, table.usage tbody, table.usage tr, table.usage td { display: block; }
+  table.usage { background: none; border: 0; box-shadow: none; }
+  table.usage thead { display: none; }
+  table.usage tbody { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); margin-bottom: 12px; padding: 6px 0; overflow: hidden; }
+  table.usage td { display: flex; justify-content: space-between; gap: 12px; border-bottom: 0; padding: 5px 14px; text-align: right; }
+  table.usage td[data-label]::before { content: attr(data-label); font-weight: 400; flex: none; color: var(--muted); font-size: .78rem; text-align: left; }
+  table.usage td > * { min-width: 0; }
+  table.usage td.u-song { font-weight: 700; }
+  table.usage td.act { justify-content: flex-end; }
+  table.usage td.more-cell { display: block; text-align: left; }
+  table.usage tr.more td { background: none; }
 }

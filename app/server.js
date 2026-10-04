@@ -10,6 +10,7 @@ const { parseInput } = require('./lib/input');
 const { Store, ID_RE, publicResult, SerialWriter } = require('./lib/store');
 const { JobQueue, terminalEvent } = require('./lib/jobs');
 const { runSearch } = require('./lib/pipeline');
+const { UsageLog, totals: usageTotals } = require('./lib/usage');
 const { deezerPreviewShared } = require('./lib/catalog');
 const { killAll } = require('./lib/claude');
 const auth = require('./lib/auth');
@@ -21,7 +22,8 @@ const MAX_BODY = 4096;
 const RATE = { windowMs: 60 * 1000, max: 120, previewMax: 60 };
 
 const store = new Store(cfg.DATA_DIR);
-const queue = new JobQueue({ run: (payload, emit) => runSearch(payload, emit, { cfg, store }), maxWaiting: cfg.MAX_QUEUE });
+const usage = new UsageLog(cfg.DATA_DIR);
+const queue = new JobQueue({ run: (payload, emit) => runSearch(payload, emit, { cfg, store, usage }), maxWaiting: cfg.MAX_QUEUE });
 const limiter = new auth.LoginLimiter();
 const sessionsFile = path.join(cfg.DATA_DIR, 'sessions.json');
 const sessionsWriter = new SerialWriter(sessionsFile);   // atomic (tmp + rename) and in order, like the store
@@ -224,6 +226,8 @@ async function route(req, res) {
     }
     if (!isAuthed(req)) return needLogin(res);
     if (p === '/api/history') return sendJson(res, 200, { items: store.history(200) });
+    // Owner only, whatever SHARE_RESULTS says (the check above already ran).
+    if (p === '/api/usage') { const items = await usage.read(); return sendJson(res, 200, { items, totals: usageTotals(items), note: 'costUsd: CLI tarafından bildirilen, API fiyatı karşılığı varsayımsal tutar.' }); }
     mm = /^\/api\/job\/([0-9a-f]{32})(\/events)?$/.exec(p);
     if (mm) {
       const job = queue.get(mm[1]);
@@ -249,6 +253,7 @@ server.requestTimeout = 30000;
 
 async function main() {
   await store.init();
+  try { const n = await usage.backfill(); if (n) console.log('kullanım günlüğü: ' + n + ' kayıt, saklanan sonuçlardan oluşturuldu'); } catch (e) { console.error('usage backfill failed:', e.message); }
   if (cfg.APP_PASSWORD) {
     try { sessions.load(JSON.parse(await fs.readFile(sessionsFile, 'utf8'))); } catch { /* no saved sessions */ }
   }

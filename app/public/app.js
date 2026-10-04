@@ -64,6 +64,7 @@
     show($('form'), canSearch);
     show($('loginForm'), session.authRequired && !session.authed);
     show($('logoutBtn'), session.authRequired && session.authed);
+    show($('usageLink'), session.authed);
     show($('refreshBtn'), canSearch && !!current);
     if (!canSearch) show($('history'), false);
   }

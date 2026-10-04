@@ -7,6 +7,7 @@ const workers = require('./workers');
 const pool = require('./pool');
 const { AudioSession, trackKey, cosine, round3 } = require('./audio');
 const { songKey } = require('./text');
+const { failureReason } = require('./usage');
 const {
   mergeRaw, selectForVerify, mergeVerified, enforceRank, fallbackRank, rankInput,
   addPool, selectForRank, expansionArtists, isPoolOnly, audioScale,
@@ -54,7 +55,7 @@ const trackOf = (c) => ({ key: trackKey(c), preview: c.preview || c.previewUrl |
  * @param {{cfg:object, store:object}} deps
  * @returns {Promise<{id:string, cached:boolean}>}
  */
-async function runSearch({ ref, raw, refresh }, emit, { cfg, store }) {
+async function runSearch({ ref, raw, refresh }, emit, { cfg, store, usage }) {
   const t0 = Date.now();
   emit({ t: 'stage', stage: 'resolve' });
   const seed = await resolveSeed(ref);
@@ -66,18 +67,34 @@ async function runSearch({ ref, raw, refresh }, emit, { cfg, store }) {
   }
   const audio = new AudioSession(cfg);
   const background = [];   // un-awaited tasks that use the audio session: all settled before it is closed
+  const rec = { calls: [], measured: null };   // filled by search(); logged to the usage log whether the search succeeds or fails
+  const logUsage = (fields) => {
+    if (!usage) return;
+    try {
+    const au = audio.summary();
+    usage.append({
+      ts: new Date().toISOString(), label: seed.artist + ' – ' + seed.title, elapsedMs: Date.now() - t0, calls: rec.calls,
+      audio: { measured: rec.measured, embedded: au.embedded, cached: au.cached, msPerTrack: au.msPerTrack }, ...fields,
+    }).catch(() => {});   // append() never rejects; this is only a guard, the search result must not depend on the log
+    } catch (err) { console.error('usage log failed:', err && err.message); }
+  };
   try {
-    return await search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, background });
+    const res = await search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, background, rec });
+    logUsage({ status: 'ok', resultId: res.id });
+    return res;
+  } catch (e) {
+    logUsage({ status: 'failed', reason: failureReason(e) });
+    throw e;
   } finally {
     audio.close();   // stops the analysis child process whatever happened; embed() is a no-op from here on
     await Promise.allSettled(background);
   }
 }
 
-async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, background = [] }) {
+async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, background = [], rec = { calls: [] } }) {
   // ---------- gather ----------
   emit({ t: 'stage', stage: 'gather' });
-  const srcStats = {}, calls = [];
+  const srcStats = {}, calls = rec.calls;
   const mark = (source, status, extra = {}) => { srcStats[source] = { status, ...extra }; emit({ t: 'source', source, status, ...extra }); };
   const activity = (source) => (e) => emit({ t: 'activity', source, tool: e.tool, text: e.text });
   let profile = null, familiarity = null, tags = [], communityNote = '', characterScope = null;
@@ -210,9 +227,12 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
   const scale = audioScale(all);
   const forRank = selectForRank(all, { poolMin: scale.poolMin });
   if (!forRank.length) {
-    throw userError(toVerify.length && lookupErrors === toVerify.length
+    const unreachable = toVerify.length && lookupErrors === toVerify.length;
+    const err = userError(unreachable
       ? 'Müzik kataloğuna (Deezer/iTunes) ulaşılamadı; biraz sonra tekrar deneyin.'
       : 'Bu şarkı için doğrulanabilir benzer şarkı adayı bulunamadı. Biraz sonra "yeniden ara" ile tekrar deneyin.', 502);
+    err.reason = unreachable ? 'catalog_unreachable' : 'no_candidates';
+    throw err;
   }
 
   // ---------- rank ----------
@@ -243,6 +263,7 @@ async function search({ ref, raw, seed, key, t0 }, emit, { cfg, store, audio, ba
   // Candidates the catalogue did not confirm (possible hallucinations or songs missing from Deezer/iTunes), kept for inspection.
   const unverified = pairs.filter((p) => !p.canon).slice(0, 40).map((p) => ({ artist: p.raw.artist, title: p.raw.title, sources: [...new Set(p.raw.sources.map((s) => s.type))] }));
   const poolOnly = all.filter(isPoolOnly);
+  rec.measured = all.filter((c) => typeof c.audio === 'number').length;
   const saved = await store.save({
     version: 2, createdAt: new Date().toISOString(), key, input: { kind: ref.kind, raw: String(raw).slice(0, 300) },
     seed, profile, familiarity, lastfmTags: tags, communityNote, results,

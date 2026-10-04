@@ -104,6 +104,32 @@ test('server: preview without a login only works for tracks of a stored result',
   });
 });
 
+test('server: api/usage needs the owner session even when results are shared; it serves the backfilled log', async () => {
+  await withServer(async ({ base, dir }) => {
+    assert.equal((await fetch(base + '/api/usage')).status, 401);
+    assert.equal((await fetch(base + '/api/usage', { headers: { Cookie: 'sf_session=nope' } })).status, 401);
+    const cookie = (await login(base, TEST_PW)).headers.get('set-cookie').split(';')[0];
+    const r = await fetch(base + '/api/usage', { headers: { Cookie: cookie } });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(r.headers.get('content-security-policy'));
+    const data = await r.json();
+    assert.equal(data.items.length, 1);                            // backfilled from the one stored result
+    assert.equal(data.items[0].resultId, RID);
+    assert.equal(data.items[0].label, 'Seed Artist – Seed');
+    assert.equal(data.items[0].calls[0].costUsd, 0.5);
+    assert.equal(data.totals.all.searches, 1); assert.equal(data.totals.all.costUsd, 0.5);
+    assert.ok(!JSON.stringify(data).includes('RAW USER INPUT'));
+    assert.ok((await fs.readFile(path.join(dir, 'usage.jsonl'), 'utf8')).endsWith('\n'));
+    // the usage page is a static file like the others
+    assert.equal((await fetch(base + '/usage.html')).status, 200);
+    assert.equal((await fetch(base + '/usage.js')).status, 200);
+    // the shared projection never exposes usage
+    const pub = JSON.stringify(await (await fetch(base + '/api/result/' + RID)).json());
+    assert.ok(!/usage|costUsd|cacheRead|tokens/i.test(pub), pub);
+  });
+});
+
 test('server: X-Forwarded-For is honoured from a loopback peer (the proxy); counters are per forwarded client', async () => {
   await withServer(async ({ base }) => {
     const hit = async (xff) => (await fetch(base + '/api/preview?r=zzz&i=0', { headers: { 'X-Forwarded-For': xff } })).status;
