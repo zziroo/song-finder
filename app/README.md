@@ -29,12 +29,13 @@ docker run --rm --init -p 127.0.0.1:8092:8080 -v song-finder-data:/data \
 paylaşıldığı için bir aramanın (CLI + ffmpeg + ONNX analiz süreci) bu makineyi tüketmesini önlemek içindir. Gerçek kullanımda `docker stats` ile
 bakıp ayarlayın (bellek yetmezse analiz süreci OOM ile ölür ve arama ölçümsüz tamamlanır).
 
-Sırlar (`APP_PASSWORD`, `CLAUDE_CODE_OAUTH_TOKEN`, `LASTFM_API_KEY`) komut satırında `-e ANAHTAR=değer` ile **verilmez** (kabuk geçmişine ve süreç listesine düşer):
+Sırlar (`APP_PASSWORD`, `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`, `LASTFM_API_KEY`) komut satırında `-e ANAHTAR=değer` ile **verilmez** (kabuk geçmişine ve süreç listesine düşer):
 `.env.example`'dan kopyalanan, yalnız sahibinin okuyabildiği (`chmod 600`) ve depoya girmeyen bir dosyadan `--env-file` ile geçirilir.
 `--init`, CLI'nin başlattığı alt süreçlerin (ffmpeg, analiz süreci) yetim kalmamasını ve sinyallerin doğru işlenmesini sağlar.
 Uygulama kodu ve `public/` imajda root'a aittir, çalışma kullanıcısı (`node`) yalnız `/data`'ya yazabilir.
 
-Konteynerde CLI kimliği `CLAUDE_CODE_OAUTH_TOKEN` ile gelir (`claude setup-token` üretir). Konteynerde `APP_PASSWORD` zorunludur:
+Konteynerde CLI kimliği `ANTHROPIC_API_KEY` (Console kredisi) ya da `CLAUDE_CODE_OAUTH_TOKEN` (abonelik, `claude setup-token` üretir)
+ile gelir; ikisi de varsa yalnız API anahtarı CLI'ye geçer. Konteynerde `APP_PASSWORD` zorunludur:
 parola yokken sunucu yalnız 127.0.0.1'i dinler ve dışarıdan erişilemez. CLI `~/.claude` ve `/tmp` altına yazar; salt okunur
 kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir olmalıdır.
 
@@ -62,7 +63,8 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 | `AUDIO_MAX_TRACKS` | `70` | Bir aramada **hesaplanan** gömme sayısı, kaynak şarkı dahil (önbellek isabetleri sayılmaz). Aramanın süresini asıl bu belirler: yayın makinesinde parça başına ~2,8 sn. Bölüşüm (`pipeline.audioBudget`): 1 kaynak şarkı, %20 ham havuz (ama kaynaklı adaylara en az 24 kalır), %40 dinleyici verisi, kalanı karakter işçisi; bir payın harcamadığı sonrakine kalır. |
 | `AUDIO_TIME_BUDGET_S` | `240` | Ses ölçümünün süre sınırı; aşılırsa kalan parçalar ölçümsüz kalır. Karakter işçisi bitince süre yeniden başlar (yavaş bir araştırma aşaması bütçeyi tüketmesin), ama oturum başından en çok 2 katı geçebilir. |
 | `FFMPEG_BIN` | `ffmpeg` | |
-| `CLAUDE_CODE_OAUTH_TOKEN` | boş | Konteynerde CLI kimliği. Uygulama okumaz, yalnız CLI'ye geçer. |
+| `ANTHROPIC_API_KEY` | boş | CLI kimliği (Console kredisi). Uygulama okumaz, yalnız CLI'ye geçer; varsa abonelik belirteci geçmez. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | boş | CLI kimliği (abonelik). Uygulama okumaz, yalnız CLI'ye geçer. |
 
 ## Boru hattı
 

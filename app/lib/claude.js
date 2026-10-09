@@ -8,17 +8,22 @@ const path = require('node:path');
 
 const MAX_STDOUT = 24 * 1024 * 1024;   // hard cap on what we read from the child
 const KEEP_CLAUDE_ENV = new Set(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_GIT_BASH_PATH']);
-// App secrets the child never needs, and API-key auth (the engine must run on the subscription).
-const DROP_ENV = new Set(['APP_PASSWORD', 'LASTFM_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
+// App secrets the child never needs. ANTHROPIC_AUTH_TOKEN (bearer/proxy auth) never passes.
+const DROP_ENV = new Set(['APP_PASSWORD', 'LASTFM_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 const ALLOWED_TOOLS = new Set(['WebSearch', 'WebFetch']);
 
 // Env for the child: everything describing a parent Claude Code session is removed
 // (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, ...), only auth/config variables are kept.
+// Auth: exactly one identity reaches the CLI. ANTHROPIC_API_KEY (Console credits) wins when set and the
+// subscription token is dropped; otherwise CLAUDE_CODE_OAUTH_TOKEN passes as before.
 function childEnv(src = process.env) {
   const out = {};
+  const hasApiKey = Object.keys(src).some((k) => k.toUpperCase() === 'ANTHROPIC_API_KEY' && src[k]);
   for (const [k, v] of Object.entries(src)) {
     const K = k.toUpperCase();
     if (DROP_ENV.has(K)) continue;
+    if (K === 'ANTHROPIC_API_KEY' && !v) continue;
+    if (K === 'CLAUDE_CODE_OAUTH_TOKEN' && hasApiKey) continue;
     if ((K === 'CLAUDECODE' || K.startsWith('CLAUDE_')) && !KEEP_CLAUDE_ENV.has(K)) continue;
     out[k] = v;
   }

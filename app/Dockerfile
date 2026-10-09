@@ -1,6 +1,6 @@
 # Debian (glibc) tabanı: Claude Code CLI'nin yerel ikilisi için alpine yerine slim seçildi.
 FROM node:22-slim
-# Motor: Claude Code CLI (başsız kip). Kimlik doğrulama çalışma anında CLAUDE_CODE_OAUTH_TOKEN ile gelir.
+# Motor: Claude Code CLI (başsız kip). Kimlik doğrulama çalışma anında ANTHROPIC_API_KEY ya da CLAUDE_CODE_OAUTH_TOKEN ile gelir.
 ARG CLAUDE_CODE_VERSION=2.1.284
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 # Ses analizi: önizlemeleri çözmek için ffmpeg (yalnız stdin'den okur).

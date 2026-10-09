@@ -64,7 +64,12 @@ test('control characters are stripped from model text', () => {
 
 test('claude child env: parent-session and secret variables are removed', () => {
   const env = childEnv({ PATH: '/bin', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: '/c', APP_PASSWORD: 'pw', LASTFM_API_KEY: 'k', ANTHROPIC_API_KEY: 'sk', HOME: '/h' });
-  assert.deepEqual(env, { PATH: '/bin', CLAUDE_CODE_OAUTH_TOKEN: 'tok', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' });
+  assert.deepEqual(env, { PATH: '/bin', ANTHROPIC_API_KEY: 'sk', CLAUDE_CONFIG_DIR: '/c', HOME: '/h' });
+});
+
+test('claude child env: without an API key the subscription token passes; empty key counts as absent', () => {
+  assert.deepEqual(childEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_AUTH_TOKEN: 'bearer' }), { CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+  assert.deepEqual(childEnv({ CLAUDE_CODE_OAUTH_TOKEN: 'tok', ANTHROPIC_API_KEY: '' }), { CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
 });
 
 test('claude args: only web tools can be enabled, ranker gets none', () => {

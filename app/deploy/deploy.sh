@@ -3,7 +3,8 @@
 # Kullanım (Git Bash, proje kökünden):  bash app/deploy/deploy.sh
 # Sırlar bu betikten geçmez; sunucuda dururlar:
 #   /etc/claude-token.env   CLAUDE_CODE_OAUTH_TOKEN (Claude aboneliği; ortak dosya)
-#   /etc/song-finder.env    APP_PASSWORD, LASTFM_API_KEY ve diğer ayarlar
+#   /etc/song-finder.env    APP_PASSWORD, LASTFM_API_KEY, isteğe bağlı ANTHROPIC_API_KEY (Console kredisi; varsa
+#                           abonelik belirteci CLI'ye geçmez) ve diğer ayarlar
 # Env dosyaları `docker run` anında okunur: değiştirince bu betiği yeniden çalıştırın.
 set -euo pipefail
 
@@ -25,10 +26,12 @@ echo "== imaj derleniyor (düşük öncelikle)"
 echo "== env dosyaları denetleniyor"
 "${SSH[@]}" '
 set -eu
-test -s /etc/claude-token.env || { echo "/etc/claude-token.env yok: CLAUDE_CODE_OAUTH_TOKEN=... satırıyla oluşturun (chmod 600)"; exit 1; }
 test -s /etc/song-finder.env  || { echo "/etc/song-finder.env yok: APP_PASSWORD=... (en az 16 karakter) ile oluşturun (chmod 600)"; exit 1; }
+touch /etc/claude-token.env
 chmod 600 /etc/claude-token.env /etc/song-finder.env
-grep -q "^CLAUDE_CODE_OAUTH_TOKEN=." /etc/claude-token.env || { echo "token satırı eksik"; exit 1; }
+if grep -q "^ANTHROPIC_API_KEY=." /etc/song-finder.env; then echo "kimlik: ANTHROPIC_API_KEY (Console kredisi)";
+elif grep -q "^CLAUDE_CODE_OAUTH_TOKEN=." /etc/claude-token.env; then echo "kimlik: CLAUDE_CODE_OAUTH_TOKEN (abonelik)";
+else echo "CLI kimliği yok: /etc/song-finder.env içine ANTHROPIC_API_KEY=... ya da /etc/claude-token.env içine CLAUDE_CODE_OAUTH_TOKEN=... yazın"; exit 1; fi
 grep -q "^APP_PASSWORD=." /etc/song-finder.env || { echo "APP_PASSWORD eksik"; exit 1; }
 '
 
