@@ -7,6 +7,7 @@
 #                           abonelik belirteci CLI'ye geçmez) ve diğer ayarlar
 # Env dosyaları `docker run` anında okunur: değiştirince bu betiği yeniden çalıştırın.
 set -euo pipefail
+export COPYFILE_DISABLE=1
 
 HOST="${DEPLOY_HOST:-${HOST:-vps}}"
 PORT=8092
