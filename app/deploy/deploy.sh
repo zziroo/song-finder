@@ -8,10 +8,9 @@
 # Env dosyaları `docker run` anında okunur: değiştirince bu betiği yeniden çalıştırın.
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@38.60.208.88}"
-KEY="${DEPLOY_KEY:-$HOME/.ssh/diskort_vps}"
+HOST="${DEPLOY_HOST:-${HOST:-vps}}"
 PORT=8092
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=20 -i "$KEY" "$HOST")
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST")
 
 cd "$(dirname "$0")/.."   # app/
 
