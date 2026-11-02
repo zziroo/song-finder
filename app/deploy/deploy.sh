@@ -9,7 +9,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1
 
-HOST="${DEPLOY_HOST:-${HOST:-vps}}"
+HOST="${DEPLOY_HOST:-${HOST:-ist-1}}"
 PORT=8092
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST")
 
