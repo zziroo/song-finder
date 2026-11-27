@@ -34,7 +34,8 @@
   function show(node, on) { node.classList.toggle('hidden', !on); }
   function showError(msg) { const e = $('error'); e.textContent = msg || ''; show(e, !!msg); show($('limit'), false); }
   // A daily cap is full (public mode): a short line and the contact link instead of the red error.
-  const LIMIT_TEXT = { limit_day: 'Bugünlük aramalar doldu. Yarın tekrar dene ya da', limit_ip: 'Bugünlük arama hakkın doldu. Yarın tekrar dene ya da' };
+  // The "Ziroo'ya yaz" card under it (index.html, ziroo-edge's shared card) completes the message.
+  const LIMIT_TEXT = { limit_day: 'Bugünlük aramalar doldu. Yarın tekrar dene.', limit_ip: 'Bugünlük arama hakkın doldu. Yarın tekrar dene.' };
   function showLimit(code) { showError(''); $('limitText').textContent = LIMIT_TEXT[code]; show($('limit'), true); }
   function safeHref(u) {
     if (typeof u !== 'string') return null;

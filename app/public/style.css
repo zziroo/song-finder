@@ -37,6 +37,7 @@
   --danger: #fda4af;   --danger-soft: rgb(251 113 133 / .12);   --danger-line: rgb(251 113 133 / .35);
   --success: #86efac;  --success-soft: rgb(74 222 128 / .11);
   --warn: #fcd34d;     --warn-soft: rgb(251 191 36 / .11);   --warn-line: rgb(251 191 36 / .35);
+  --zy-serit: rgb(var(--a1));   --zy-odak: rgb(var(--ink-a));   /* "Ziroo'ya yaz" kartı: şerit ve odak aracın vurgusu */
   --accent2: #5eead4;  --accent2-soft: rgb(45 212 191 / .11);
   --shadow: 0 1px 0 rgb(255 255 255 / .04) inset, 0 24px 50px -32px rgb(0 0 0 / .9);
   --radius: 18px;
@@ -166,13 +167,13 @@ a.btn {
   color: var(--danger); background: var(--danger-soft); border: 1px solid var(--danger-line);
   padding: 10px 14px; border-radius: var(--radius-s); font-size: .9rem;
 }
-/* günlük sınır doldu: hata değil, bekleme; aynı kalıp, sarı */
+/* günlük sınır doldu: hata değil, bekleme; aynı kalıp, sarı. Altında ortak "Ziroo'ya yaz" kartı (/yaz-karti.css). */
 .notice {
   color: var(--warn); background: var(--warn-soft); border: 1px solid var(--warn-line);
-  padding: 10px 14px; border-radius: var(--radius-s); font-size: .9rem;
+  padding: 10px 14px; border-radius: var(--radius-s); font-size: .9rem; margin: 0;
 }
-.notice a { color: inherit; text-decoration-color: currentColor; display: inline-block; padding: 12px 0; margin: -12px 0; }   /* telefonda 40 px'lik dokunma alanı, satır yüksekliği değişmeden */
-.notice a:hover { color: #fff; }
+.limit { display: flex; flex-direction: column; gap: 4px; margin: 1em 0; }   /* .error gibi tam genişlik, aynı boşluk */
+.limit .zy { align-self: flex-start; }
 
 /* panels: cam kart */
 .panel {
