@@ -45,7 +45,7 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 |---|---|---|
 | `PORT` | `8080` | |
 | `APP_PASSWORD` | boş | Giriş parolası, **en az 16 karakter** (daha kısaysa sunucu başlamaz; örn. `node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"`). Boşsa giriş kapalı ve sunucu **yalnız 127.0.0.1**'i dinler. Genel giriş freni doğru parolayı asla engellemez (sahibi kilitlememek için), yani dağıtık denemelere karşı asıl koruma istemci başına geri çekilme ve parola uzunluğudur. |
-| `PUBLIC` | boş | `1`: herkese açık kip. Giriş yok (`APP_PASSWORD` yok sayılır), herkes arar; ücretli aramalar günlük sınırlarla sayılır (aşağıda "Günlük sınır"). `SHARE_RESULTS` kendiliğinden açıktır; `api/history`, `api/usage` ve `usage.html` sunulmaz. |
+| `PUBLIC` | boş | `1`: herkese açık kip. Giriş yok (`APP_PASSWORD` yok sayılır), herkes arar; ücretli aramalar günlük sınırlarla sayılır (aşağıda "Günlük sınır"). `SHARE_RESULTS` kendiliğinden açıktır; `api/history`, `api/usage` ve `usage.html` sunulmaz; `refresh` yok sayılır ("Yeniden ara" görünmez). |
 | `SF_DAILY_LIMIT` | `10` | Herkese açık kipte bir takvim gününde (Europe/Istanbul) bütün ziyaretçilerin toplam ücretli araması. `0`: ücretli arama kapalı, yalnız önbellekteki şarkılar açılır. |
 | `SF_IP_DAILY_LIMIT` | `3` | Aynı gün içinde istemci adresi başına ücretli arama (IPv6'da /64 öneki). |
 | `HOST` | `0.0.0.0` | Yalnız parola varken ya da `PUBLIC=1` iken geçerli. |

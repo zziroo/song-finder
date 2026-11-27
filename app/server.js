@@ -132,7 +132,8 @@ async function handleSearch(req, res) {
   const body = await readJsonBody(req);
   const ref = parseInput(body.q);
   if (!ref.ok) return sendJson(res, 400, { error: ref.error });
-  const refresh = body.refresh === true;
+  // Public mode: no re-searching an answered song (it would spend a daily slot and replace the stored result).
+  const refresh = body.refresh === true && !cfg.PUBLIC;
   const dedupeKey = JSON.stringify([ref.kind, ref.id || ref.text.toLowerCase(), refresh]);
   try {
     // No await from here to the submit: the cap check and the slot it takes happen in one step.

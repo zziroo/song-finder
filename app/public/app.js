@@ -72,7 +72,7 @@
     show($('loginForm'), session.authRequired && !session.authed);
     show($('logoutBtn'), session.authRequired && session.authed);
     show($('usageLink'), session.authed);
-    show($('refreshBtn'), canSearch && !!current);
+    show($('refreshBtn'), session.authed && !!current);   // public mode: the server ignores refresh, so no button
     if (!canSearch) show($('history'), false);
   }
   async function loadSession() {
