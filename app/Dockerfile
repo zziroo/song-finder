@@ -12,12 +12,14 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 # CLAP modeli imaja gömülür (sabit revizyon + SHA-256 denetimi): çalışma anında hiçbir şey indirilmez.
-COPY scripts ./scripts
+# Yalnız indirme betiği: diğer betikler (scripts/kullanim.js) değişince model yeniden indirilmesin.
+COPY scripts/fetch-model.js ./scripts/
 RUN node scripts/fetch-model.js /app/models
 # Uygulama kodu ve public/ root'a aittir; çalışma kullanıcısı (node) bunları değiştiremez. Yazılabilir tek yer /data.
 COPY server.js ./
 COPY lib ./lib
 COPY public ./public
+COPY scripts ./scripts
 RUN chmod -R go-w /app && mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
