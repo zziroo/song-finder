@@ -17,7 +17,9 @@ const MIN_PASSWORD = 16;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];   // `claude --help`: --effort <level>
 
 function load(env = process.env) {
-  const APP_PASSWORD = env.APP_PASSWORD || '';
+  // PUBLIC=1: anyone may search, within the daily caps (lib/quota.js); there is no login, APP_PASSWORD is ignored.
+  const PUBLIC = env.PUBLIC === '1';
+  const APP_PASSWORD = PUBLIC ? '' : (env.APP_PASSWORD || '');
   // The global login brake never blocks a correct password (so guessing floods cannot lock the owner out),
   // which makes the password's own entropy the defence against distributed guessing.
   if (APP_PASSWORD && APP_PASSWORD.length < MIN_PASSWORD) {
@@ -26,12 +28,18 @@ function load(env = process.env) {
   }
   return {
     PORT: int(env.PORT, 8080, 1, 65535),
-    // Without a password the server is reachable from this machine only.
-    HOST: APP_PASSWORD ? (env.HOST || '0.0.0.0') : '127.0.0.1',
+    // Without a password (and not public) the server is reachable from this machine only.
+    HOST: APP_PASSWORD || PUBLIC ? (env.HOST || '0.0.0.0') : '127.0.0.1',
     APP_PASSWORD,
+    PUBLIC,
+    PASSWORD_IGNORED: PUBLIC && !!env.APP_PASSWORD,
+    // Public mode: paid searches per calendar day (Europe/Istanbul), all visitors together and per client address.
+    DAILY_LIMIT: int(env.SF_DAILY_LIMIT, 10, 0, 1000),
+    IP_DAILY_LIMIT: int(env.SF_IP_DAILY_LIMIT, 3, 0, 1000),
     BASE_PATH: basePath(env.BASE_PATH),
     DATA_DIR: path.resolve(env.DATA_DIR || './data'),
-    SHARE_RESULTS: env.SHARE_RESULTS !== '0',
+    // A public visitor must be able to open the result of their own search, so sharing is always on there.
+    SHARE_RESULTS: PUBLIC || env.SHARE_RESULTS !== '0',
     COOKIE_SECURE: env.COOKIE_SECURE === '1',
     LASTFM_API_KEY: /^[A-Za-z0-9]{16,64}$/.test(env.LASTFM_API_KEY || '') ? env.LASTFM_API_KEY : '',
     CLAUDE_BIN: env.CLAUDE_BIN || 'claude',

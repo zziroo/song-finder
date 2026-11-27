@@ -12,7 +12,7 @@
   const F = window.SFFilter;   // filter.js: popularity tiers and the slider's filtering
   const POS_KEY = 'sf.popPos';
 
-  let session = { authRequired: false, authed: false, share: true };
+  let session = { authRequired: false, authed: false, open: false, share: true };
   let es = null, pollTimer = null, tickTimer = null, jobId = null, applied = 0, startedAt = 0;
   let current = null;       // result being shown
   const audio = new Audio();
@@ -32,7 +32,10 @@
   }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
   function show(node, on) { node.classList.toggle('hidden', !on); }
-  function showError(msg) { const e = $('error'); e.textContent = msg || ''; show(e, !!msg); }
+  function showError(msg) { const e = $('error'); e.textContent = msg || ''; show(e, !!msg); show($('limit'), false); }
+  // A daily cap is full (public mode): a short line and the contact link instead of the red error.
+  const LIMIT_TEXT = { limit_day: 'Bugünlük aramalar doldu. Yarın tekrar dene ya da', limit_ip: 'Bugünlük arama hakkın doldu. Yarın tekrar dene ya da' };
+  function showLimit(code) { showError(''); $('limitText').textContent = LIMIT_TEXT[code]; show($('limit'), true); }
   function safeHref(u) {
     if (typeof u !== 'string') return null;
     try { const x = new URL(u); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : null; } catch { return null; }
@@ -64,7 +67,7 @@
 
   // ---------- session / login ----------
   function applySession() {
-    const canSearch = session.authed;
+    const canSearch = session.authed || session.open;
     show($('form'), canSearch);
     show($('loginForm'), session.authRequired && !session.authed);
     show($('logoutBtn'), session.authRequired && session.authed);
@@ -145,7 +148,7 @@
     } else if (ev.t === 'fail') {
       stopJob();
       if (current) show($('result'), true);
-      showError(ev.error || 'Arama başarısız oldu.');
+      if (LIMIT_TEXT[ev.code]) showLimit(ev.code); else showError(ev.error || 'Arama başarısız oldu.');
     }
   }
   function stopJob() {
@@ -164,7 +167,7 @@
       for (; applied < evs.length && jobId === id; applied++) applyEvent(evs[applied]);
       // The event log is capped; the job's own status is authoritative.
       if (jobId === id && j.status === 'done' && typeof j.resultId === 'string') applyEvent({ t: 'done', id: j.resultId, cached: !!j.cached });
-      else if (jobId === id && j.status === 'error') applyEvent({ t: 'fail', error: j.error });
+      else if (jobId === id && j.status === 'error') applyEvent({ t: 'fail', error: j.error, code: j.code });
       if (jobId === id) pollTimer = setTimeout(poll, 3000);
     }).catch((e) => {
       if (jobId !== id) return;

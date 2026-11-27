@@ -35,8 +35,8 @@ Sırlar (`APP_PASSWORD`, `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN`, `LASTF
 Uygulama kodu ve `public/` imajda root'a aittir, çalışma kullanıcısı (`node`) yalnız `/data`'ya yazabilir.
 
 Konteynerde CLI kimliği `ANTHROPIC_API_KEY` (Console kredisi) ya da `CLAUDE_CODE_OAUTH_TOKEN` (abonelik, `claude setup-token` üretir)
-ile gelir; ikisi de varsa yalnız API anahtarı CLI'ye geçer. Konteynerde `APP_PASSWORD` zorunludur:
-parola yokken sunucu yalnız 127.0.0.1'i dinler ve dışarıdan erişilemez. CLI `~/.claude` ve `/tmp` altına yazar; salt okunur
+ile gelir; ikisi de varsa yalnız API anahtarı CLI'ye geçer. Konteynerde ya `PUBLIC=1` (herkese açık, günlük sınırlı) ya da
+`APP_PASSWORD` gerekir: ikisi de yokken sunucu yalnız 127.0.0.1'i dinler ve dışarıdan erişilemez. CLI `~/.claude` ve `/tmp` altına yazar; salt okunur
 kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir olmalıdır.
 
 ## Ortam değişkenleri
@@ -45,7 +45,10 @@ kök dosya sistemiyle çalıştırılacaksa bu yollar ve `/data` yazılabilir ol
 |---|---|---|
 | `PORT` | `8080` | |
 | `APP_PASSWORD` | boş | Giriş parolası, **en az 16 karakter** (daha kısaysa sunucu başlamaz; örn. `node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"`). Boşsa giriş kapalı ve sunucu **yalnız 127.0.0.1**'i dinler. Genel giriş freni doğru parolayı asla engellemez (sahibi kilitlememek için), yani dağıtık denemelere karşı asıl koruma istemci başına geri çekilme ve parola uzunluğudur. |
-| `HOST` | `0.0.0.0` | Yalnız parola varken geçerli. |
+| `PUBLIC` | boş | `1`: herkese açık kip. Giriş yok (`APP_PASSWORD` yok sayılır), herkes arar; ücretli aramalar günlük sınırlarla sayılır (aşağıda "Günlük sınır"). `SHARE_RESULTS` kendiliğinden açıktır; `api/history`, `api/usage` ve `usage.html` sunulmaz. |
+| `SF_DAILY_LIMIT` | `10` | Herkese açık kipte bir takvim gününde (Europe/Istanbul) bütün ziyaretçilerin toplam ücretli araması. `0`: ücretli arama kapalı, yalnız önbellekteki şarkılar açılır. |
+| `SF_IP_DAILY_LIMIT` | `3` | Aynı gün içinde istemci adresi başına ücretli arama (IPv6'da /64 öneki). |
+| `HOST` | `0.0.0.0` | Yalnız parola varken ya da `PUBLIC=1` iken geçerli. |
 | `BASE_PATH` | boş | Yayın öneki (`/song-finder`). Oturum çerezinin `Path` değeri; önek soyulmadan gelen istekler de kabul edilir. |
 | `DATA_DIR` | `./data` | Sonuç JSON'ları, geçmiş dizini, oturum özetleri, `usage.jsonl` (kullanım günlüğü). Depoya girmez. |
 | `SHARE_RESULTS` | `1` | `1`: sonuç sayfası linki bilen herkese açık (kimlik 128 bit rastgele). `0`: yalnız giriş yapan. Geçmiş listesi hiçbir zaman açık değildir. |
@@ -147,6 +150,16 @@ Son konum `localStorage`'da (`sf.popPos`) tutulur; depolama kapalıysa sayfa var
 Dosya yoksa ilk açılışta saklanan sonuçlardan (`createdAt`, `stats`) oluşturulur (`backfilled: true`). Okurken yalnız dosyanın son ~4 MB'ı
 ve en yeni 500 satır alınır; bozuk satır atlanır.
 
+**Günlük sınır** (`lib/quota.js`, yalnız `PUBLIC=1`): arama sıraya girerken bir hak alır; şarkı zaten önbellekteyse ya da tanınamadan
+biterse hak geri verilir (ücret yalnız karakter ve sıralama işçilerinde). Aynı şarkı o anda zaten aranıyorsa ikinci istek o işe katılır, hak
+almaz. Sınır doluyken arama yine sıraya girer ama yalnız önbellekten: daha önce aranmış şarkı açılır, başkası `fail {code: limit_day | limit_ip}`
+ile biter ve arayüz kısa bir mesajla Discord bağlantısını gösterir. Sayaçlar `DATA_DIR/quota.json`'da durur (yeniden başlatmada sıfırlanmaz):
+bugünün toplamı, bugünün adres sayaçları (adres yalnız güne özgü rastgele tuzla özetlenmiş hâliyle) ve son 120 günün özeti (`runs`, `cacheHits`,
+`deniedDay`, `deniedIp`). Gün değişince sayaçlar ve tuz yenilenir.
+
+**Kullanım raporu**: `node scripts/kullanim.js [gün, varsayılan 14]` günlük ücretli arama, başarısız, tahmini maliyet, önbellekten açılan ve
+sınıra takılan sayılarını basar (`usage.jsonl` + `quota.json`, salt okunur). Sunucuda: `ssh ist-1 'docker exec song-finder node scripts/kullanim.js 30'`.
+
 Aynı anda tek arama çalışır, en çok 3 arama sırada bekler; fazlası "meşgul" hatası alır. Geliştirme makinesinde (parça başına 1,2–1,6 sn)
 üç gerçek arama 151–165 sn sürdü; en uzun tek adım karakter işçisidir (45–97 sn), ölçüm onunla paralel yürür. Yayın makinesinde (~2,8 sn/parça)
 59–69 hesaplanan gömmeyle tahmin ~3,5–4 dakikadır (ölçülmedi).
@@ -174,11 +187,11 @@ Aynı anda tek arama çalışır, en çok 3 arama sırada bekler; fazlası "meş
 
 Tüm yollar göreli kullanılır (önek bağımsız). Durum değiştirenler yalnız `application/json` kabul eder ve aynı kökenden gelmelidir.
 
-- `GET api/session` → `{authRequired, authed, share}`
-- `POST api/login` `{password}` → oturum çerezi (HttpOnly, SameSite=Strict). Hatalı denemelerde artan bekleme.
+- `GET api/session` → `{authRequired, authed, open, share}` (`open`: herkese açık kip)
+- `POST api/login` `{password}` → oturum çerezi (HttpOnly, SameSite=Strict). Hatalı denemelerde artan bekleme. Herkese açık kipte `404`.
 - `POST api/logout`
-- `POST api/search` `{q, refresh?}` → `{jobId}` (giriş gerekir)
-- `GET api/job/<id>/events` → SSE ilerleme (`stage`, `seed`, `source`, `activity`, `profile`, `verify`, sonunda `done {id}` ya da `fail {error}`); `GET api/job/<id>` aynı bilginin yoklama sürümü (giriş gerekir)
+- `POST api/search` `{q, refresh?}` → `{jobId}` (giriş gerekir; herkese açık kipte herkes, günlük sınırla)
+- `GET api/job/<id>/events` → SSE ilerleme (`stage`, `seed`, `source`, `activity`, `profile`, `verify`, sonunda `done {id}` ya da `fail {error, code?}`; `code` yalnız `limit_day` / `limit_ip`); `GET api/job/<id>` aynı bilginin yoklama sürümü (giriş gerekir; herkese açık kipte iş kimliğini bilen herkes)
 - `GET api/history` → geçmiş aramalar (giriş gerekir)
 - `GET api/usage` → `{items, totals}`: kullanım günlüğündeki en yeni 500 arama (yeniden eskiye) ve bugün (Europe/Istanbul takvim günü) / son 7 gün / listelenenlerin toplamı (arama sayısı, token türleri, varsayımsal maliyet, süre). **Her zaman** oturum sahibine özeldir, `SHARE_RESULTS=1` olsa da. Sayfa: `usage.html` (ana sayfadaki "Kullanım" bağlantısı yalnız girişliyken görünür). Maliyet CLI'nin bildirdiği varsayımsal API fiyatı karşılığıdır; gerçekte abonelik limitinden düşer.
 - `GET api/result/<id>` → saklanan sonuç (`SHARE_RESULTS=1` ise linkle açık). Sayfa adresi: `?r=<id>`
@@ -198,6 +211,9 @@ Tüm yollar göreli kullanılır (önek bağımsız). Durum değiştirenler yaln
 - Claude CLI, istemdeki `@<yol>` anmalarını dosya içeriğine açar (araçlar kapalıyken bile). İstemlere katalog başlıkları ve web'den
   türeyen metin girdiği ve CLI ortamında OAuth belirteci bulunduğu için, `lib/claude.js` stdin'e ve `--system-prompt`'a giden
   metindeki her `@` karakterini tam genişlikli `＠` (U+FF20) ile değiştirir; hiçbir veri bir anma oluşturamaz.
+- Herkese açık kipte para harcatan tek yol `api/search`'tür; sınır sunucuda, sıraya girerken ve `await` olmadan tek adımda denetlenir
+  (paralel istekler dolmak üzere olan sınırı birlikte aşamaz). Adres anahtarı oran sınırlayıcınınkiyle aynıdır (`X-Forwarded-For` kuralı aşağıda).
+  Çok adresli biri genel günlük sınırı doldurabilir; zarar o günün aramalarıyla sınırlıdır.
 - Giriş denemeleri: istemci başına artan bekleme; genel fren yalnız **yanlış** parolaları reddeder (temiz kaydı olan bir istemcinin doğru
   parolası frende de girer). Karar gövde okunduktan sonra, `await` olmadan tek adımda verilir (paralel istekler kilidi aşamaz).
 - Girişsiz okuyucu (`SHARE_RESULTS=1`) `api/result` ile yalnız sayfanın çizdiğini alır: ham girdi, önbellek anahtarı, token/maliyet,
@@ -210,7 +226,8 @@ Tüm yollar göreli kullanılır (önek bağımsız). Durum değiştirenler yaln
 ## Yayın
 
 Hedef: `https://tools.ziroo.net/song-finder` (Caddy `handle_path` ile önek soyulur, bkz. `deploy/song-finder.caddy`; SSE için `flush_interval -1`).
-Konteynerde `BASE_PATH=/song-finder` verilmelidir.
+Konteynerde `BASE_PATH=/song-finder` verilmelidir. `deploy/deploy.sh` konteyneri `PUBLIC=1` ile başlatır; parolalı kipe dönmek için
+betikteki `PUBLIC=0` yapılıp yeniden çalıştırılır (`/etc/song-finder.env`'de `APP_PASSWORD` gerekir).
 
 Caddy parçasındaki `{?query}` yer tutucusu yeni bir Caddy sürümü ister (eski sürümlerde bu yer tutucu tanınmaz); hangi sürümden beri çalıştığı burada doğrulanmadı. Eski Caddy'de `redir` satırını sorgu dizisiz yazın (`/song-finder` → `/song-finder/`).
 

@@ -14,8 +14,10 @@ const { UsageLog, totals: usageTotals } = require('./lib/usage');
 const { deezerPreviewShared } = require('./lib/catalog');
 const { killAll } = require('./lib/claude');
 const auth = require('./lib/auth');
+const { Quota, submitPublic, meteredRun } = require('./lib/quota');
 
 const PUBLIC = path.join(__dirname, 'public');
+const OWNER_PAGES = new Set(['usage.html', 'usage.js'].map((f) => path.join(PUBLIC, f)));
 const COOKIE = 'sf_session';
 const COOKIE_PATH = cfg.BASE_PATH ? cfg.BASE_PATH + '/' : '/';
 const MAX_BODY = 4096;
@@ -23,7 +25,13 @@ const RATE = { windowMs: 60 * 1000, max: 120, previewMax: 60 };
 
 const store = new Store(cfg.DATA_DIR);
 const usage = new UsageLog(cfg.DATA_DIR);
-const queue = new JobQueue({ run: (payload, emit) => runSearch(payload, emit, { cfg, store, usage }), maxWaiting: cfg.MAX_QUEUE });
+// Public mode only: the daily caps. Elsewhere every search comes from the owner (password or this machine) and runs unmetered.
+const quota = cfg.PUBLIC ? new Quota({ dir: cfg.DATA_DIR, dailyMax: cfg.DAILY_LIMIT, ipMax: cfg.IP_DAILY_LIMIT }) : null;
+const run = meteredRun(runSearch, quota);
+const queue = new JobQueue({ run: (payload, emit) => run(payload, emit, { cfg, store, usage }), maxWaiting: cfg.MAX_QUEUE });
+// Public mode, over a cap: cache-only lookups run in their own lane (lib/quota.js submitPublic).
+const lookups = quota ? new JobQueue({ run: (payload, emit) => run(payload, emit, { cfg, store, usage }), maxWaiting: 4 }) : null;
+const getJob = (id) => queue.get(id) || (lookups && lookups.get(id));
 const limiter = new auth.LoginLimiter();
 const sessionsFile = path.join(cfg.DATA_DIR, 'sessions.json');
 const sessionsWriter = new SerialWriter(sessionsFile);   // atomic (tmp + rename) and in order, like the store
@@ -55,7 +63,7 @@ function sendJson(res, code, obj, extra) {
 const clientIp = (req) => auth.limiterKey(auth.clientIpOf(req.socket.remoteAddress, req.headers['x-forwarded-for']));
 const limiterHits = new auth.RateLimiter({ windowMs: RATE.windowMs });
 const rateLimited = (key, max) => limiterHits.limited(key, max);
-setInterval(() => { limiterHits.sweep(); queue.sweep(); }, 60 * 1000).unref();
+setInterval(() => { limiterHits.sweep(); queue.sweep(); if (lookups) lookups.sweep(); }, 60 * 1000).unref();
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -79,11 +87,13 @@ function readJsonBody(req) {
 }
 
 const tokenOf = (req) => auth.parseCookies(req.headers.cookie)[COOKIE];
-const isAuthed = (req) => !cfg.APP_PASSWORD || sessions.valid(tokenOf(req));
+// The owner: whoever holds a session, or anyone on this machine when there is no password. Public mode has no owner.
+const isAuthed = (req) => !cfg.PUBLIC && (!cfg.APP_PASSWORD || sessions.valid(tokenOf(req)));
+const canSearch = (req) => cfg.PUBLIC || isAuthed(req);
 const cookieSecure = (req) => cfg.COOKIE_SECURE || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
-// Without a password the server only listens on loopback; also refuse foreign Host headers (DNS rebinding).
+// Without a password (and not public) the server only listens on loopback; also refuse foreign Host headers (DNS rebinding).
 function hostAllowed(req) {
-  if (cfg.APP_PASSWORD) return true;
+  if (cfg.APP_PASSWORD || cfg.PUBLIC) return true;
   const h = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
   return h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
 }
@@ -98,6 +108,7 @@ const needLogin = (res) => sendJson(res, 401, { error: 'Giriş gerekli.' });
 // ---------- handlers ----------
 async function handleLogin(req, res) {
   if (!guardPost(req, res)) return;
+  if (cfg.PUBLIC) return sendJson(res, 404, { error: 'Bulunamadı.' });
   if (!cfg.APP_PASSWORD) return sendJson(res, 200, { ok: true });
   const r = await auth.processLogin({ limiter, ip: clientIp(req), readBody: () => readJsonBody(req), expected: cfg.APP_PASSWORD });
   if (!r.ok) {
@@ -117,21 +128,23 @@ function handleLogout(req, res) {
 }
 async function handleSearch(req, res) {
   if (!guardPost(req, res)) return;
-  if (!isAuthed(req)) return needLogin(res);
+  if (!canSearch(req)) return needLogin(res);
   const body = await readJsonBody(req);
   const ref = parseInput(body.q);
   if (!ref.ok) return sendJson(res, 400, { error: ref.error });
   const refresh = body.refresh === true;
   const dedupeKey = JSON.stringify([ref.kind, ref.id || ref.text.toLowerCase(), refresh]);
   try {
-    const job = queue.submit({ ref, raw: body.q, refresh }, dedupeKey);
+    // No await from here to the submit: the cap check and the slot it takes happen in one step.
+    const job = quota ? submitPublic({ quota, queue, lookups, ip: clientIp(req), ref, raw: body.q, refresh })
+      : queue.submit({ ref, raw: body.q, refresh }, dedupeKey);
     sendJson(res, 202, { jobId: job.id });
   } catch (e) {
     if (e && e.user) return sendJson(res, e.status || 503, { error: e.message });
     throw e;
   }
 }
-const jobView = (job) => ({ status: job.status, events: job.events, resultId: job.result ? job.result.id : null, cached: !!(job.result && job.result.cached), error: job.error });
+const jobView = (job) => ({ status: job.status, events: job.events, resultId: job.result ? job.result.id : null, cached: !!(job.result && job.result.cached), error: job.error, code: job.code || null });
 function handleJobEvents(req, res, job) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...SEC_HEADERS });
   const alive = () => !res.writableEnded && !res.destroyed;
@@ -186,6 +199,8 @@ async function handleStatic(req, res, pathname) {
   if (p === '/' || p === '') p = '/index.html';
   const file = path.normalize(path.join(PUBLIC, p));
   if (!file.startsWith(PUBLIC + path.sep)) { res.writeHead(403, SEC_HEADERS); return res.end(); }
+  // The usage page needs the owner's api/usage, which public mode does not serve (checked on the decoded path).
+  if (cfg.PUBLIC && OWNER_PAGES.has(file)) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SEC_HEADERS }); return res.end('Not found'); }
   try {
     const body = await fs.readFile(file);
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ...SEC_HEADERS });
@@ -214,7 +229,7 @@ async function route(req, res) {
       return sendJson(res, 404, { error: 'Bulunamadı.' });
     }
     if (m !== 'GET') { res.writeHead(405, { Allow: 'GET, POST', ...SEC_HEADERS }); return res.end(); }
-    if (p === '/api/session') return sendJson(res, 200, { authRequired: !!cfg.APP_PASSWORD, authed: isAuthed(req), share: cfg.SHARE_RESULTS });
+    if (p === '/api/session') return sendJson(res, 200, { authRequired: !!cfg.APP_PASSWORD, authed: isAuthed(req), open: cfg.PUBLIC, share: cfg.SHARE_RESULTS });
     if (p === '/api/preview') return handlePreview(req, res, url);
     let mm = /^\/api\/result\/([0-9a-f]{32})$/.exec(p);
     if (mm) {
@@ -224,16 +239,18 @@ async function route(req, res) {
       // Owner gets the full record; link readers only what the page renders.
       return r ? sendJson(res, 200, isAuthed(req) ? r : publicResult(r)) : sendJson(res, 404, { error: 'Sonuç bulunamadı.' });
     }
-    if (!isAuthed(req)) return needLogin(res);
-    if (p === '/api/history') return sendJson(res, 200, { items: store.history(200) });
-    // Owner only, whatever SHARE_RESULTS says (the check above already ran).
-    if (p === '/api/usage') { const items = await usage.read(); return sendJson(res, 200, { items, totals: usageTotals(items), note: 'costUsd: CLI tarafından bildirilen, API fiyatı karşılığı varsayımsal tutar.' }); }
+    // Job ids are 128-bit random, like result ids: whoever may search may follow the job they were given.
     mm = /^\/api\/job\/([0-9a-f]{32})(\/events)?$/.exec(p);
     if (mm) {
-      const job = queue.get(mm[1]);
+      if (!canSearch(req)) return needLogin(res);
+      const job = getJob(mm[1]);
       if (!job) return sendJson(res, 404, { error: 'Arama bulunamadı (süresi dolmuş olabilir).' });
       return mm[2] ? handleJobEvents(req, res, job) : sendJson(res, 200, jobView(job));
     }
+    // Owner only: in public mode nobody (the usage is read on the server: scripts/kullanim.js).
+    if (!isAuthed(req)) return needLogin(res);
+    if (p === '/api/history') return sendJson(res, 200, { items: store.history(200) });
+    if (p === '/api/usage') { const items = await usage.read(); return sendJson(res, 200, { items, totals: usageTotals(items), note: 'costUsd: CLI tarafından bildirilen, API fiyatı karşılığı varsayımsal tutar.' }); }
     return sendJson(res, 404, { error: 'Bulunamadı.' });
   }
   if (m !== 'GET' && m !== 'HEAD') { res.writeHead(405, { Allow: 'GET, HEAD', ...SEC_HEADERS }); return res.end(); }
@@ -257,9 +274,11 @@ async function main() {
   if (cfg.APP_PASSWORD) {
     try { sessions.load(JSON.parse(await fs.readFile(sessionsFile, 'utf8'))); } catch { /* no saved sessions */ }
   }
+  if (quota) await quota.load();
   server.listen(cfg.PORT, cfg.HOST, () => {
     console.log('song-finder: http://' + cfg.HOST + ':' + cfg.PORT + (cfg.BASE_PATH || '') + '/  (veri: ' + cfg.DATA_DIR + ')');
-    if (!cfg.APP_PASSWORD) console.log('APP_PASSWORD tanımlı değil: giriş kapalı, sunucu yalnızca 127.0.0.1 üzerinde dinliyor.');
+    if (cfg.PUBLIC) console.log('herkese açık (PUBLIC=1): günde ' + cfg.DAILY_LIMIT + ' arama, adres başına ' + cfg.IP_DAILY_LIMIT + '; bugün kullanılan ' + quota.snapshot().used + (cfg.PASSWORD_IGNORED ? '; APP_PASSWORD yok sayıldı' : ''));
+    else if (!cfg.APP_PASSWORD) console.log('APP_PASSWORD tanımlı değil: giriş kapalı, sunucu yalnızca 127.0.0.1 üzerinde dinliyor.');
     if (!cfg.LASTFM_API_KEY) console.log('LASTFM_API_KEY tanımlı değil: Last.fm kaynağı atlanacak.');
   });
 }

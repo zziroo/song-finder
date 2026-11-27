@@ -9,6 +9,7 @@ const pool = require('./pool');
 const { AudioSession, trackKey, cosine, round3 } = require('./audio');
 const { songKey } = require('./text');
 const { failureReason } = require('./usage');
+const { limitError } = require('./quota');
 const { assignTiers, isLesser, tierCounts, popularityDegraded } = require('./popularity');
 const {
   mergeRaw, selectForVerify, mergeVerified, fallbackRank, rankInput,
@@ -67,10 +68,11 @@ const measurable = (c) => !!trackKey(c.canon) && !!(c.canon.hasPreview || c.cano
 /**
  * @param {{ref:object, raw:string, refresh:boolean}} payload  validated input reference
  * @param {(ev:object)=>void} emit                             progress events (plain data, rendered as text by the UI)
- * @param {{cfg:object, store:object}} deps
+ * @param {{cfg:object, store:object, usage?:object, onStart?:()=>void}} deps  onStart: called once the paid part begins
  * @returns {Promise<{id:string, cached:boolean}>}
+ * payload.cacheOnly ('day' | 'ip'): a daily cap is full, so only a stored result may be served; anything else stops here.
  */
-async function runSearch({ ref, raw, refresh }, emit, { cfg, store, usage }) {
+async function runSearch({ ref, raw, refresh, cacheOnly }, emit, { cfg, store, usage, onStart }) {
   const t0 = Date.now();
   emit({ t: 'stage', stage: 'resolve' });
   const seed = await resolveSeed(ref);
@@ -80,6 +82,8 @@ async function runSearch({ ref, raw, refresh }, emit, { cfg, store, usage }) {
     const id = store.findByKey(key);
     if (id && await store.get(id)) return { id, cached: true };
   }
+  if (cacheOnly) throw limitError(cacheOnly);
+  if (onStart) onStart();
   const audio = new AudioSession(cfg);
   const background = [];   // un-awaited tasks that use the audio session: all settled before it is closed
   const rec = { calls: [], measured: null };   // filled by search(); logged to the usage log whether the search succeeds or fails

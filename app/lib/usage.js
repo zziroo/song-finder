@@ -147,4 +147,4 @@ function totals(entries, now = Date.now()) {
   };
 }
 
-module.exports = { UsageLog, totals, normalizeEntry, entryFromResult, failureReason, MAX_ENTRIES, MAX_READ_BYTES };
+module.exports = { UsageLog, totals, dayKey, normalizeEntry, entryFromResult, failureReason, MAX_ENTRIES, MAX_READ_BYTES };

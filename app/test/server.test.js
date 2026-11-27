@@ -36,12 +36,12 @@ const freePort = () => new Promise((resolve, reject) => {
   s.on('error', reject);
 });
 
-async function withServer(fn) {
+async function withServer(fn, extraEnv = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sf-srv-'));
   await fs.mkdir(path.join(dir, 'results'), { recursive: true });
   await fs.writeFile(path.join(dir, 'results', RID + '.json'), JSON.stringify(stored));
   const port = await freePort();
-  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PORT: String(port), HOST: '127.0.0.1', APP_PASSWORD: TEST_PW, DATA_DIR: dir, SHARE_RESULTS: '1', AUDIO_SIM: '0' };
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PORT: String(port), HOST: '127.0.0.1', APP_PASSWORD: TEST_PW, DATA_DIR: dir, SHARE_RESULTS: '1', AUDIO_SIM: '0', ...extraEnv };
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   child.stderr.on('data', (c) => { out += c; });
@@ -137,4 +137,47 @@ test('server: X-Forwarded-For is honoured from a loopback peer (the proxy); coun
     assert.equal(await hit('203.0.113.7'), 429);       // 61st request of that client in the window
     assert.equal(await hit('203.0.113.8'), 400);       // another forwarded client is unaffected
   });
+});
+
+test('server: public mode has no login; search and job routes are open, history and usage are not served', async () => {
+  // APP_PASSWORD is set on purpose: PUBLIC=1 must ignore it. SHARE_RESULTS=0 is overridden (a visitor opens their own result).
+  await withServer(async ({ base, dir }) => {
+    const sess = await (await fetch(base + '/api/session')).json();
+    assert.deepEqual(sess, { authRequired: false, authed: false, open: true, share: true });
+    assert.equal((await login(base, TEST_PW)).status, 404);
+    for (const p of ['/api/history', '/api/usage']) assert.equal((await fetch(base + p)).status, 401, p);
+    for (const p of ['/usage.html', '/usage.js', '/usage%2Ehtml', '/x/../usage.js']) assert.equal((await fetch(base + p)).status, 404, p);
+    assert.equal((await fetch(base + '/')).status, 200);
+    assert.equal((await fetch(base + '/healthz')).status, 200);
+    // job routes answer without a login (404 = unknown job, not 401)
+    assert.equal((await fetch(base + '/api/job/' + 'c'.repeat(32))).status, 404);
+    // results: always the public projection
+    const pub = JSON.stringify(await (await fetch(base + '/api/result/' + RID)).json());
+    assert.ok(!pub.includes('RAW USER INPUT') && !pub.includes('costUsd'), pub);
+    assert.equal((await fetch(base + '/api/preview?id=42')).status, 401);   // raw Deezer ids stay closed
+    // a search is accepted without a login; SF_DAILY_LIMIT=0 turns it into a cache-only job that takes no slot
+    const r = await fetch(base + '/api/search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: 'Zzyzx Qq - Nothing Here' }) });
+    assert.equal(r.status, 202);
+    const { jobId } = await r.json();
+    assert.match(jobId, /^[0-9a-f]{32}$/);
+    assert.equal((await fetch(base + '/api/job/' + jobId)).status, 200);
+    await new Promise((res) => setTimeout(res, 200));
+    const q = JSON.parse(await fs.readFile(path.join(dir, 'quota.json'), 'utf8').catch(() => '{"used":0}'));
+    assert.equal(q.used || 0, 0);
+  }, { PUBLIC: '1', SHARE_RESULTS: '0', SF_DAILY_LIMIT: '0', CLAUDE_BIN: path.join(os.tmpdir(), 'no-such-claude') });
+});
+
+// node:http, because fetch may not send a custom Host header.
+const statusWithHost = (base, p, host) => new Promise((resolve, reject) => {
+  const u = new URL(base + p);
+  require('node:http').get({ hostname: u.hostname, port: u.port, path: u.pathname, headers: { Host: host } }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+});
+test('server: public mode accepts the proxy\'s Host header; local mode (no password) still refuses it', async () => {
+  await withServer(async ({ base }) => {
+    assert.equal(await statusWithHost(base, '/api/session', 'tools.ziroo.net'), 200);
+  }, { PUBLIC: '1', APP_PASSWORD: '' });
+  await withServer(async ({ base }) => {
+    assert.equal(await statusWithHost(base, '/api/session', 'tools.ziroo.net'), 403);
+    assert.equal(await statusWithHost(base, '/api/session', 'localhost'), 200);
+  }, { APP_PASSWORD: '' });
 });
